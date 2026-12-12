@@ -30,6 +30,7 @@ research/inputs/
 research/raw/
 research/runtime/
 research/*COVERAGE*.json
+!research/FEATURE_COVERAGE.json
 research/EFFECTS_CATALOG.json
 research/CATALOG_RELEASE.json
 *.apk

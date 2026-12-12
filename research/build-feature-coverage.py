@@ -1,0 +1,608 @@
+"""Reconcile private inventory exports into a publishable feature register."""
+
+import argparse
+import collections
+import hashlib
+import json
+import pathlib
+import re
+import sys
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "research/FEATURE_COVERAGE.json"
+INPUTS = (
+    "REGISTRY_COVERAGE", "SCHEMA_COVERAGE", "UNRESOLVED_REGISTRATIONS",
+    "EFFECTS_CATALOG", "RUNTIME_ROUTE_COVERAGE",
+)
+EVIDENCE = {
+    "apk": "docs/verification/reference-task3.1-20261114.md",
+    "registry": "docs/verification/reference-task3.2-20261114.md",
+    "schemas": "docs/verification/reference-task3.3-20261114.md",
+    "contracts": "research/SCHEMA_BEHAVIOR_CONTRACTS.md",
+    "historical": "docs/verification/reference-task3.4-20261114.md",
+    "november": "docs/verification/A51_TASK3_4_RESUME_20261115.md",
+    "december": "docs/verification/A51_TASK3_4_20261212.md",
+    "completion": "docs/verification/A51_TASK3_4_COMPLETION_20261212.md",
+    "priority": "research/EFFECT_PARITY.md",
+    "sf7b_previous": "TEST_REPORT.md",
+}
+CATALOG = "core/src/main/kotlin/lab/sf7b/core/Catalog.kt"
+EDITOR = "app/src/main/java/lab/sf7b/EditorModel.kt"
+LIBRARY = "core/src/main/kotlin/lab/sf7b/core/ProjectFiles.kt"
+CORE_TEST = "core/src/test/kotlin/lab/sf7b/core/ReferenceEffectsTest.kt"
+GRAPHICS_TEST = "core/src/test/kotlin/lab/sf7b/core/GraphicsTest.kt"
+
+# Only mappings with an explicit reference or an identifiable sf7b entry point.
+PRIORITY = {
+    "BreakDichotomic": ("patchwork_break", "Patchwork Break", "5.1"),
+    "DichotomicBreak": ("patchwork_break", None, "5.1"),
+    "ColorPickAngular": ("low_freq_banding", None, "5.2"),
+    "LowFreqBanding": ("low_freq_banding", "Low Freq Banding", "5.2"),
+    "MultiDistort": ("multi_distort", "Multi Distort", "5.3"),
+    "PixelateDichotomic": ("random_pixelate", "Random Pixelate", "5.4"),
+    "Bloom": ("bloom", "Bloom", "5.5"),
+    "BloomSimple": ("bloom", None, "5.5"),
+}
+RUNTIME_LINKS = {
+    ("onelab", "QuickSilver"): "one.effects.quicksilver",
+    ("onelab", "CanvasCircleBrush"): "one.tools.drawing",
+    ("onelab", "Bloom"): "one.effects.bloom-gate",
+    ("glitch", "BreakDichotomic"): "glitch.effects.patchwork-break",
+    ("glitch", "BlockFade"): "glitch.effects.block-fade",
+    ("glitch", "HorizontalGradientGL"): "glitch.generator.horizontal-gradient",
+}
+
+# Reports supersede earlier previews and pending entries where outcomes were recorded.
+UPDATES = {
+    "one.tools.rotate": ("export", "december", "Rotate 90°: JPEG 1500×2000."),
+    "one.tools.crop": ("export", "december", "Crop 1:1: после Confirm JPEG 1732×1732."),
+    "one.tools.drawing": ("export", "completion", "Красный штрих, JPEG и побайтно одинаковый повторный экспорт из закладки."),
+    "one.tools.shape": ("export", "completion", "Shape Circle подтверждён и сохранён как JPEG 2000×1500."),
+    "one.tools.combine": ("export", "completion", "Белый Source 2, собственная двухцветная маска, JPEG с проверкой обеих половин."),
+    "one.navigation.favorites": ("interaction", "completion", "Карусель открылась, из неё запущена кисть. Правила наполнения неизвестны."),
+    "one.time.video-render": ("export", "december", "1032×774, H.264, 121 кадр, 30 fps, 4,033333 с. Все кадры декодированы."),
+    "one.time.touch-recording-motion": ("export", "december", "Brightness изменился при записи; 2000×1500, 300 кадров, 30 fps, 10 с."),
+    "one.bookmarks.portable": ("export", "completion", "CRC и вложенный исходный PNG совпали. Возврат закладки проверен в той же библиотеке."),
+    "one.bookmarks.import-duplicate": ("interaction", "december", "Импорт того же .lab пропустил один дубликат."),
+    "glitch.camera": ("unavailable", "completion", "Кнопка не открыла камеру. Системное разрешение CAMERA запрещено пользователем."),
+    "glitch.share": ("interaction", "november", "Chooser открыт и закрыт без отправки."),
+    "glitch.tools.crop": ("export", "december", "Поворот, Crop 1:1 и PNG RGBA 2000×2000."),
+    "glitch.tools.eraser": ("export", "december", "Штрих крупной кистью по Grid. Alpha в PNG изменилась."),
+    "glitch.tools.aoe": ("export", "december", "Big circle gradient и Brightness 66,97; PNG RGBA 2309×1732."),
+    "glitch.bookmarks": ("interaction", "november", "Собственная закладка восстановлена и переименована. Manage открыт."),
+    "glitch.time.video": ("export", "december", "Два контрольных кадра Contrast; H.264, 800×800, 121 кадр, 30 fps."),
+    "glitch.time.frame": ("unavailable", "completion", "Gallery показал PNG, контрольный MP4 скрыт. Статический dev-кандидат."),
+    "glitch.effects.navigation": ("interaction", "december", "Пройдены доступные группы и примеры из пакетов. Точный состав runtime не установлен."),
+}
+ADDITIONAL_ROUTES = {
+    "one.effects.quicksilver": ("effect", "Quicksilver", "Distort → Free This Week", "export", "december", "Разовое предложение недели; JPEG 2000×1500."),
+    "one.bookmarks.restore-clean-library": ("project", "Восстановление переносимой закладки", "Bookmarks → Import", "unknown", "completion", "Импорт .lab в чистом профиле без исходного URI не проверен."),
+    "glitch.settings.bookmarks-ui": ("settings", "Video and Bookmarks UI", "Settings → Video and Bookmarks", "interaction", "december", "Переключатель проверен, возвращён в Deactivated."),
+    "glitch.settings.aoe-ui": ("settings", "Area of effect UI", "Settings → Area of effect", "interaction", "december", "Переключатель проверен, возвращён в Deactivated."),
+    "glitch.settings.save-format": ("settings", "Формат сохранения и рабочее разрешение", "Settings → Resolutions / Saved files", "interaction", "december", "Наблюдались 4 MP, PNG, Quick save выключен."),
+    "glitch.output.batch": ("export", "Batch Process", "Overflow → Batch Process", "export", "december", "Patchwork Break пересчитан на Colors, PNG RGBA 2309×1732."),
+    "glitch.navigation.preset-packs": ("navigation", "Preset Packs", "Overflow → Preset Packs", "interaction", "november", "Четыре пакета были доступны на исследованном mod."),
+    "glitch.effects.patchwork-break": ("effect", "Patchwork Break", "Break → Patchwork Break", "export", "december", "Экспорт Grid с настройками по умолчанию и Batch на Colors."),
+    "glitch.effects.block-fade": ("effect", "Block Fade", "Objects → Block Fade", "export", "december", "PNG RGBA 2309×1732 из предпросмотра."),
+    "glitch.generator.horizontal-gradient": ("generator", "Horizontal Gradient", "START → Generate", "export", "december", "Непрозрачный черно-белый градиент PNG 2000×2000."),
+}
+ROUTE_IMPLEMENTATION = {
+    "one.input.image": (EDITOR, "importImage", "4.1"),
+    "glitch.load": (EDITOR, "importImage", "4.1"),
+    "one.history.undo-redo": (EDITOR, "undo / redo", "4.5"),
+    "glitch.history": (EDITOR, "undo / redo", "4.5"),
+    "glitch.save": (EDITOR, "export", "4.4"),
+    "one.output.jpeg-file": (EDITOR, "export PNG", "6.4"),
+    "one.bookmarks.portable": (LIBRARY, "exportProject", "4.3"),
+    "one.bookmarks.restore-clean-library": (LIBRARY, "importProject", "4.3"),
+    "one.custom-effects": (EDITOR, "savePreset / applyPreset", "6.3"),
+    "one.fonts.add": (EDITOR, "importFont", "6.4"),
+    "one.tools.combine": ("core/src/main/kotlin/lab/sf7b/core/Renderer.kt", "applyNodeMask", "4.2"),
+    "glitch.tools.aoe": ("core/src/main/kotlin/lab/sf7b/core/Renderer.kt", "applyNodeMask", "4.2"),
+    "glitch.effects.patchwork-break": (CATALOG, "patchwork_break", "5.1"),
+    "glitch.generator.horizontal-gradient": (CATALOG, "linear_gradient", "6.2"),
+}
+PRODUCT_REQUIREMENTS = {
+    "import-color-alpha": ("Профили, EXIF, 16-bit, alpha и ошибка импорта", EDITOR, "importImage", "4.1"),
+    "graph-source2-mask": ("Граф, ветви, второй источник, blend и маски", "core/src/main/kotlin/lab/sf7b/core/Renderer.kt", "Renderer", "4.2"),
+    "project-isolation": ("Галерея, независимая копия, process death и перенос без внешних исходников", LIBRARY, "ProjectLibrary", "4.3"),
+    "export-full-size": ("Полноразмерный экспорт, 15 слоёв, память и отмена", EDITOR, "export", "4.4"),
+    "editor-history-isolation": ("Latest-wins, Apply/Cancel, Undo/Redo и фоновый рендер при смене проекта", EDITOR, "undo / redo", "4.5"),
+    "ui-locales-themes": ("Русский и английский интерфейс, темы, доступность и числовой ввод", EDITOR, "tr", "8.1"),
+}
+TASK_TEMPLATES = {
+    "effect": "Подтвердить точное соответствие ID, зависимости и параметры, реализовать или связать механизм и проверить результат на собственном входе.",
+    "preset": "Установить доступность и цепочку набора, воспроизвести её собственными механизмами и сохранить переносимый контрольный проект.",
+    "route": "Проверить наличие, входы, состояние, итог и обработку ошибок этого маршрута. Связать с реализацией и воспроизводимой проверкой, если применимо.",
+    "time": "Закрепить режим, входы, время и форматы. Проверить локальный вывод и фактическую последовательность кадров.",
+    "identity": "Проверить выбор альтернативы, её канонический механизм, видимость и условия. Связать с отдельным ID только при самостоятельном поведении.",
+    "candidate": "Подтвердить пользовательский вход или связь с существующей строкой, прежде чем добавлять механизм в каталог реализации.",
+}
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(compact(value).encode("utf-8")).hexdigest()
+
+
+def stable_id(prefix, key):
+    return f"{prefix}.{digest(key)[:20]}"
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def scalar(value):
+    if isinstance(value, (int, float, bool)):
+        return value
+    return None
+
+
+def names(values):
+    """Keep short identifiers or UI labels, excluding bodies and resource content."""
+    return [v for v in values if isinstance(v, str) and v and len(v) <= 120
+            and not any(c in v for c in "(){}\r\n/\\")]
+
+
+def ui_label(value):
+    if isinstance(value, str) and 0 < len(value) <= 120 and not any(c in value for c in "{}\r\n"):
+        return value
+    return None
+
+
+def range_fields(item):
+    if isinstance(item, dict):
+        bounds = {k: scalar(item.get(k)) for k in ("min", "max")}
+        return bounds if any(x is not None for x in bounds.values()) else None
+    return None
+
+
+def one_parameter(param):
+    units = param.get("units") or {}
+    choices = param.get("choices") or {}
+    entries = choices.get("entries", [])
+    literal_choices = [{"value": scalar(row.get("value")), "label": ui_label(row.get("label"))}
+                       for row in entries]
+    return {
+        "id": param["name"], "type": param.get("kind") or (param.get("type") or {}).get("kind"),
+        "units": {k: scalar(v) if not isinstance(v, str) else ui_label(v) for k, v in units.items()
+                  if k in ("status", "parameter_kind", "slider_scale", "stored", "display")},
+        "range": {key: r for key in ("definitionRange", "standardRange", "idealRange")
+                  if (r := range_fields(param.get(key))) is not None},
+        "default": scalar(param.get("default")), "default_status": param.get("default_status"),
+        "choices": literal_choices or None,
+        "choice_status": choices.get("kind"),
+        "tags": names(param.get("tags") or []),
+        "context": [k for k in ("requires", "conversions", "randomSemantics", "transformDispatch", "userFonts")
+                    if param.get(k) is not None],
+    }
+
+
+def glitch_parameter(p, selectors):
+    variants = selectors.get(p.get("selector"), [])
+    index = p.get("selector_variant")
+    ref = variants[index] if isinstance(index, int) and 0 <= index < len(variants) else {}
+    units = ref.get("units") or p.get("units") or {}
+    defaults = [scalar(x.get("value")) for x in p.get("initial_defaults", [])]
+    choices = ref.get("choices") or []
+    labels = [next((label for item in c.get("arguments", []) if (label := ui_label(item))), None)
+              for c in choices if isinstance(c, dict)]
+    return {
+        "id": p.get("argument") or p.get("selector"), "selector": p.get("selector"),
+        "selector_variant": index, "type": ref.get("method"),
+        "units": {k: units.get(k) for k in ("stored", "display")},
+        "range": range_fields(ref.get("range")),
+        "default": defaults or None, "default_status": p.get("default_status"),
+        "choice_count": len(choices), "choice_labels": [label for label in labels if label],
+        "choice_status": "static-selector" if choices else ("provider" if ref.get("choice_provider") else None),
+        "gate": "pro-selector" if ref.get("pro_mode") else None,
+        "condition_count": len(ref.get("conditions") or []),
+    }
+
+
+def sf7b_mapping(path=None, symbol=None, core=None):
+    return {
+        "status": "implementation-candidate" if path else "unmapped",
+        "source": path, "symbol": symbol,
+        "verification": {
+            "core_test_source": core, "core_result": None,
+            "android": None, "a51": None, "comparison": None,
+        },
+    }
+
+
+def task(id_, template, step):
+    return {"id": f"check:{id_}", "feature": id_, "template": template, "openspec": step, "status": "open"}
+
+
+def route_type(raw):
+    id_ = raw["id"]
+    for token, label in (
+        (".time.", "time"), (".settings.", "settings"), (".input.", "input"),
+        (".output.", "export"), (".tools.", "tool"), (".history", "history"),
+        (".bookmarks", "project"), (".projects", "project"), (".custom-effects", "preset"),
+        (".palettes", "color"), (".fonts", "font"), (".navigation.", "navigation"),
+    ):
+        if token in id_:
+            return label
+    return {"glitch.load": "input", "glitch.camera": "input", "glitch.save": "export",
+            "glitch.share": "export"}.get(id_, "navigation")
+
+
+def build_routes(raw_routes):
+    result = []
+    for raw in raw_routes:
+        archive_status = {"observed": "observed", "pending": "unknown", "blocked-gate": "access-gated"}[raw["status"]]
+        status, evidence, observation = UPDATES.get(
+            raw["id"], (archive_status, "historical", raw.get("observed_scope") or "Маршрут требует проверки.")
+        )
+        result.append((raw["id"], raw["app"], raw["label"], raw["entry"], route_type(raw),
+                       status, evidence, observation, raw["status"]))
+    for id_, (kind, label, entry, status, evidence, observation) in ADDITIONAL_ROUTES.items():
+        result.append((id_, "onelab" if id_.startswith("one.") else "glitch", label, entry, kind,
+                       status, evidence, observation, None))
+    rows = []
+    for id_, app, label, entry, kind, status, evidence, observation, original in result:
+        path, symbol, step = ROUTE_IMPLEMENTATION.get(
+            id_, (None, None, "7.1" if kind == "time" else "6.4")
+        )
+        access = {"access-gated": "license-gated", "unavailable": "unavailable-in-tested-route",
+                  "unknown": "unknown"}.get(status, "observed-on-tested-variant")
+        rows.append({
+            "id": id_, "app": app, "kind": kind, "label": label, "ui": entry,
+            "static": None, "runtime": status, "access": access, "parameters": None,
+            "inputs": None, "observation": observation, "archive_status": original,
+            "evidence": [evidence], "sf7b": sf7b_mapping(path, symbol),
+            "task": task(id_, "time" if kind == "time" else "route", step),
+        })
+    return rows
+
+
+def load_inputs(source):
+    files = {name: source / f"{name}.json" for name in INPUTS}
+    data = {n: json.loads(p.read_text(encoding="utf-8-sig")) for n, p in files.items()}
+    return data, {n: {"sha256": sha(p), "schema": data[n].get("schema", data[n].get("schema_version"))}
+                  for n, p in files.items()}
+
+
+def build(source):
+    data, inputs = load_inputs(source)
+    reg, schemas, unresolved, inventory, runtime = (data[n] for n in INPUTS)
+    assert reg["unresolved"] == unresolved["entries"] == []
+    assert reg["apps"] == schemas["apps"] == inventory["apps"]
+    registration_profiles = {r["registration_id"]: r for r in schemas["registrations"]}
+    one_profiles = {p["class_name"]: p for p in schemas["onelab"]["native_classes"]}
+    glitch_profiles = {p["class_name"]: p for p in schemas["glitch"]["profiles"]}
+    inline = group_by(schemas["glitch"]["inline_profiles"], lambda p: (p["class_name"], p["label"]))
+    selectors = group_by(schemas["glitch"]["selectors"], lambda p: p["id"])
+    old_classes = {p["catalog_id"]: p for p in inventory["entries"]}
+    assert len(old_classes) == len(inventory["entries"])
+    assert {(p["app"], p["class_name"]) for p in inventory["entries"]} == {
+        (p["app"], p["class_name"]) for p in reg["class_rows"]
+    }
+    profiles, registrations, features, groups = {}, [], {}, []
+    routes = build_routes(runtime["routes"])
+    route_ids = {row["id"] for row in routes}
+
+    def profile_refs(app, target, binding):
+        cls = target["class_name"]
+        if app == "onelab":
+            candidates = [(one_profiles[cls], one_parameter, None)] if cls in one_profiles else []
+        else:
+            matches = inline.get((cls, binding.get("label")), [])
+            candidates = [(p, lambda v: glitch_parameter(v, selectors), i)
+                          for i, p in enumerate(matches)]
+            if not candidates and cls in glitch_profiles:
+                candidates = [(glitch_profiles[cls], lambda v: glitch_parameter(v, selectors), None)]
+        result = []
+        for raw, translate, index in candidates:
+            identity = [app, cls, index, raw.get("label")]
+            id_ = stable_id("schema", identity)
+            if id_ not in profiles:
+                params = [translate(p) for p in raw.get("parameters", [])]
+                profiles[id_] = {
+                    "id": id_, "app": app, "class": cls, "label": raw.get("label"),
+                    "source_ids": raw.get("ids", []), "inline_variant": index,
+                    "status": raw.get("status", raw.get("graph_status")),
+                    "inputs": [p["id"] for p in params if "sources" in p.get("tags", [])],
+                    "parameters": params, "evidence": ["schemas"],
+                }
+            result.append(id_)
+        return result
+
+    for group in reg["groups"]:
+        app = group["app"]
+        groups.append({
+            "id": group["id"], "app": app, "label": group["title"], "kind": group["kind"],
+            "location": [group["method"], group["dex_code_unit"]],
+            "menu_indexes": group["menu_indexes"], "preview_fields": (
+                group["assigned_fields"] if app == "glitch" else []
+            ), "registration_ids": [e["id"] for e in group["entries"]],
+            "rea_evidence": group["evidence_id"],
+        })
+        for entry in group["entries"]:
+            schema = registration_profiles[entry["id"]]
+            assert schema["group"] == group["id"] and schema["app"] == app
+            assert schema["conditional_null"] == entry["conditional_null"]
+            alternatives = {a["construction"]: a for a in schema["alternatives"]}
+            assert set(alternatives) == {a["construction"] for a in entry["alternatives"]}
+            record = {"id": entry["id"], "group": group["id"], "index": entry["index"],
+                      "role": entry["registration_role"], "conditional_null": entry["conditional_null"],
+                      "alternatives": []}
+            for target in entry["alternatives"]:
+                binding = alternatives[target["construction"]]
+                cls = target["class_name"]
+                key = target["canonical_registration_key"]
+                id_ = stable_id(f"{app}.reg", key)
+                schema_ids = profile_refs(app, target, binding)
+                record["alternatives"].append({
+                    "feature": id_, "construction": target["construction"], "schema_refs": schema_ids,
+                    "gate": binding.get("gate"), "wrapper_classes": [
+                        w.get("class_name", w.get("kind")) for w in binding.get("wrappers", []) if isinstance(w, dict)
+                    ],
+                    "decorators": [d["method"] for d in target.get("decorators", [])],
+                })
+                short = cls.rsplit(".", 1)[-1]
+                mapped_id, preferred_label, step = PRIORITY.get(short, (None, None, "6.2"))
+                route = RUNTIME_LINKS.get((app, short))
+                assert route is None or route in route_ids
+                old = old_classes.get(target.get("prior_catalog_id"), {})
+                label_sources = (
+                    ("static-label", target.get("declared_label") or target.get("variant")),
+                    ("weak-catalog-label", old.get("display_name_declared")),
+                    ("behavior-contract-label", preferred_label), ("class-name", short),
+                )
+                label_basis, label = next((kind, value) for kind, value in label_sources if value)
+                test = GRAPHICS_TEST if mapped_id in ("multi_distort", "bloom") else CORE_TEST
+                row = features.setdefault(id_, {
+                    "id": id_, "app": app, "label": label, "label_basis": label_basis, "class": cls,
+                    "identity": key, "variant": target.get("variant"), "base_id": target.get("base_id"),
+                    "type": target["kind"], "registration_ids": [], "roles": [], "schema_refs": [],
+                    "ui": [], "runtime_route": route, "access": "unknown",
+                    "behavior": {"status": "see-contract" if mapped_id else "unknown",
+                                 "seed": None, "scale": None},
+                    "evidence": ["registry", "schemas"] + (["priority", "contracts"] if mapped_id else []),
+                    "sf7b": sf7b_mapping(CATALOG if mapped_id else None, mapped_id, test if mapped_id else None),
+                    "task": task(id_, "effect", step),
+                })
+                assert row["identity"] == key and row["class"] == cls
+                row["registration_ids"].append(entry["id"])
+                for field, values in (("roles", [entry["registration_role"]]),
+                                      ("schema_refs", schema_ids), ("ui", [group["title"]])):
+                    row[field].extend(v for v in values if v not in row[field])
+            registrations.append(record)
+
+    by_id = {r["id"]: r for r in routes}
+    for row in features.values():
+        if row["type"] == "alias-variant":
+            row["kind"] = "variant"
+            row["task"] = task(row["id"], "identity", "6.1")
+        elif row["roles"] == ["preset"]:
+            row["kind"] = "preset"
+            row["task"] = task(row["id"], "preset", "6.3")
+        else:
+            row["kind"] = "registered-effect"
+        if row["runtime_route"]:
+            route = by_id[row["runtime_route"]]
+            row["access"] = route["access"]
+            route.setdefault("feature_refs", []).append(row["id"])
+            if route["kind"] == "effect":
+                route["task"] = None
+    assert len(registrations) == len(registration_profiles) == reg["summary"]["one_slots"] + reg["summary"]["glitch_constructor_slots"]
+
+    by_row = {e["id"]: e for e in registrations}
+    variants = []
+    for raw in reg["variant_aliases"]:
+        refs = [a["feature"] for a in by_row[raw["row"]]["alternatives"] if features[a["feature"]]["type"] == "alias-variant"]
+        assert len(refs) == 1
+        variants.append({"feature": refs[0], "registration": raw["row"],
+                         "base_id": raw["base_id"], "variant": raw["variant"],
+                         "target_class_candidates": raw["target_class_candidates"]})
+    preset_declarations = build_preset_declarations(inventory)
+    classes = build_class_rows(reg, by_row)
+    apps = {
+        "onelab": {**reg["apps"]["onelab"], "runtime": {
+            "entitlement": "FREE", "historical_installed_sha256": reg["known_variants"]["one_installed_sha256"],
+            "relation": "В исследовании 3.1 DEX совпали, resources.arsc отличалась.",
+        }},
+        "glitch": {**reg["apps"]["glitch"], "runtime": {
+            "entitlement": "observed-mod", "official_upstream_authenticated": False,
+            "relation": "Установленный APK совпадал с предоставленным в исследовании 3.1.",
+        }},
+    }
+    assert all(r["app"] in apps for r in classes)
+    source_summary = reg["summary"]
+    output = {
+        "schema_version": 1, "date_msk": "2026-12-12", "apps": apps,
+        "input_manifests": inputs, "evidence_documents": EVIDENCE,
+        "scope": {
+            "static": "Полный учёт позиций в выбранных корнях 3.2 и деклараций исторического class-selector.",
+            "runtime": "Маршруты двух конкретных установок A51; состояние лицензии и локальные условия сохранены.",
+            "unknown": "Знаменатели уникальных механизмов и реально доступного каталога неизвестны. Статические ссылки, вызовы фабрик и видимость не суммируются.",
+            "payload": "Экспортируются метаданные подписей параметров. Тела графов, код, палитры и ресурсы оригиналов остаются в приватном архиве.",
+        },
+        "summary": {
+            "selected_registration_slots": {app: sum(len(g["registration_ids"]) for g in groups if g["app"] == app) for app in apps},
+            "constructor_groups": {app: sum(g["app"] == app for g in groups) for app in apps},
+            "glitch_menu_slots": len(reg["glitch_menu"]),
+            "conditional_null_slots": sum(r["conditional_null"] for r in registrations),
+            "registration_alternatives": sum(len(r["alternatives"]) for r in registrations),
+            "canonical_registration_identities": dict(collections.Counter(f["kind"] for f in features.values())),
+            "reference_alias_sets": source_summary["alias_reference_sets"],
+            "archived_class_candidates": source_summary["raw_class_candidates"],
+            "named_preset_declarations": len(inventory["named_preset_constructions"]),
+            "named_preset_previews": sum(p["is_preview"] for p in inventory["named_preset_constructions"]),
+            "preset_declaration_identity_groups": len(preset_declarations),
+            "archived_routes": len(runtime["routes"]), "documented_routes": len(routes),
+            "runtime_routes_by_status": dict(collections.Counter(r["runtime"] for r in routes)),
+            "unresolved_slots_in_selected_roots": len(reg["unresolved"]),
+            "unique_algorithms_total": None, "runtime_feature_denominator": None,
+        },
+        "task_templates": TASK_TEMPLATES,
+        "groups": groups, "glitch_menu": reg["glitch_menu"],
+        "registrations": registrations, "features": sorted(features.values(), key=lambda r: r["id"]),
+        "variants": variants, "reference_alias_sets": reg["aliases"],
+        "class_candidates": classes, "preset_declarations": preset_declarations,
+        "routes": routes, "parameter_profiles": sorted(profiles.values(), key=lambda p: p["id"]),
+        "product_requirements": [
+            {"id": f"sf7b.{id_}", "label": label, "sf7b": sf7b_mapping(path, symbol),
+             "evidence": [], "task": task(f"sf7b.{id_}", "route", step)}
+            for id_, (label, path, symbol, step) in PRODUCT_REQUIREMENTS.items()
+        ],
+        "registration_helpers": reg["registration_helpers"],
+        "additional_constructions": [dict(row, route="glitch.tools.adjustments") for row in reg["additional_constructions"]],
+        "unresolved_registrations": unresolved["entries"],
+        "unresolved_scope": [
+            {"id": "runtime.denominator", "task": "6.5", "question": "Видимость, скрытые, dev и условные позиции обоих приложений."},
+            {"id": "static.parameter-context", "task": "3.6", "question": "Условия, units, defaults и dispatch, для которых архив знает только вычисляемый или контекстный вид."},
+            {"id": "runtime.portable-one", "task": "4.3", "question": "Восстановление в чистой библиотеке без исходного URI."},
+        ],
+    }
+    validate(output)
+    return output
+
+
+def group_by(rows, key):
+    groups = collections.defaultdict(list)
+    for row in rows:
+        groups[key(row)].append(row)
+    return groups
+
+
+def build_preset_declarations(catalog):
+    result = {}
+    for row in catalog["named_preset_constructions"]:
+        source = [row["class_name"], row["method"], row["dex_code_unit"]]
+        key = [row["class_name"], row["label"], row["is_preview"], digest(row["expression"])]
+        id_ = stable_id("onelab.preset-declaration", key)
+        item = result.setdefault(id_, {
+            "id": id_, "app": "onelab", "owner_class": row["class_name"],
+            "label": (names([row["label"]]) or [None])[0], "preview": row["is_preview"],
+            "sites": [], "access": "unknown", "profile": "static-declaration",
+            "evidence": ["registry"], "sf7b": sf7b_mapping(),
+            "task": None if row["is_preview"] else task(id_, "preset", "6.3"),
+        })
+        item["sites"].append(source)
+    return sorted(result.values(), key=lambda r: r["id"])
+
+
+def build_class_rows(reg, slots):
+    result = []
+    for raw in reg["class_rows"] + reg["supplemental_types"]:
+        cls = raw["class_name"]
+        refs = [r for r in raw["registered_rows"] if r in slots]
+        auxiliary = [r for r in raw["registered_rows"] if r not in slots]
+        app = raw.get("app") or ("glitch" if "com.ilixa.paplib" in cls or "com.ilixa.glitch" in cls else "onelab")
+        id_ = stable_id(f"{app}.class", cls)
+        kind = raw["classification"]
+        result.append({
+            "id": id_, "app": app, "class": cls, "classification": kind,
+            "registration_ids": refs, "auxiliary_refs": auxiliary,
+            "evidence": ["registry"],
+            "task": task(id_, "candidate", "6.1") if not refs and not auxiliary
+            and kind in ("effect-type", "preset-type") else None,
+        })
+    return sorted(result, key=lambda a: a["id"])
+
+
+def validate(doc):
+    collections_by_key = ("groups", "registrations", "features", "class_candidates",
+                          "preset_declarations", "routes", "parameter_profiles", "product_requirements")
+    indexes = {key: {row["id"]: row for row in doc[key]} for key in collections_by_key}
+    assert sum(map(len, indexes.values())) == sum(len(doc[k]) for k in collections_by_key)
+    ids = [row_id for index in indexes.values() for row_id in index]
+    assert len(ids) == len(set(ids)), "ID collision"
+    stats = doc["summary"]
+    groups, registrations, features = (indexes[k] for k in collections_by_key[:3])
+    groups_by_app = collections.Counter(row["app"] for row in groups.values())
+    slots_by_app = collections.Counter(groups[r["group"]]["app"] for r in registrations.values())
+    assert groups_by_app == stats["constructor_groups"] == {"onelab": 51, "glitch": 24}
+    assert slots_by_app == stats["selected_registration_slots"] == {"onelab": 587, "glitch": 374}
+    assert [r["index"] for r in doc["glitch_menu"]] == list(range(21))
+    assert len(doc["glitch_menu"]) == stats["glitch_menu_slots"]
+    assert len(doc["reference_alias_sets"]) == stats["reference_alias_sets"] == 186
+    assert len(doc["variants"]) == 10
+    assert stats["runtime_feature_denominator"] is None and stats["unique_algorithms_total"] is None
+    assert not doc["unresolved_registrations"] and stats["unresolved_slots_in_selected_roots"] == 0
+    assert set(rid for g in groups.values() for rid in g["registration_ids"]) == registrations.keys()
+    alias_keys = {r["identity"]: r for r in features.values()}
+    assert len(alias_keys) == len(features)
+    registered = collections.defaultdict(list)
+    for row in registrations.values():
+        assert groups[row["group"]]["registration_ids"][row["index"]] == row["id"]
+        for alt in row["alternatives"]:
+            feature = features[alt["feature"]]
+            assert set(alt["schema_refs"]) <= indexes["parameter_profiles"].keys()
+            registered[feature["id"]].append(row["id"])
+    assert set(registered) == features.keys()
+    for id_, row in features.items():
+        assert row["registration_ids"] == registered[id_]
+        assert row["runtime_route"] is None or row["runtime_route"] in indexes["routes"]
+    for alias in doc["reference_alias_sets"]:
+        assert set(alias["rows"]) == set(alias_keys[alias["canonical_registration_key"]]["registration_ids"])
+    assert sum(map(len, registered.values())) == stats["registration_alternatives"] == 962
+    assert sum(r["conditional_null"] for r in registrations.values()) == stats["conditional_null_slots"] == 7
+    assert collections.Counter(r["kind"] for r in features.values()) == stats["canonical_registration_identities"]
+    sites = [tuple(site) for row in doc["preset_declarations"] for site in row["sites"]]
+    assert len(sites) == len(set(sites)) == stats["named_preset_declarations"] == 1654
+    assert sum(len(row["sites"]) for row in doc["preset_declarations"] if row["preview"]) == stats["named_preset_previews"] == 109
+    assert len(doc["preset_declarations"]) == stats["preset_declaration_identity_groups"]
+    assert len(indexes["class_candidates"]) == stats["archived_class_candidates"] + 5 == 1275
+    for row in indexes["class_candidates"].values():
+        assert set(row["registration_ids"]) <= registrations.keys()
+    assert len([r for r in doc["routes"] if r["archive_status"] is not None]) == stats["archived_routes"] == 75
+    assert len(doc["routes"]) == stats["documented_routes"]
+    assert collections.Counter(r["runtime"] for r in doc["routes"]) == stats["runtime_routes_by_status"]
+    tasks = set()
+    for route in doc["routes"]:
+        assert all(features[id_]["runtime_route"] == route["id"] for id_ in route.get("feature_refs", []))
+    for key in ("features", "routes", "preset_declarations", "class_candidates", "product_requirements"):
+        for row in doc[key]:
+            assert set(row.get("evidence", [])) <= doc["evidence_documents"].keys()
+            path = row.get("sf7b", {}).get("source")
+            assert path is None or (ROOT / path).is_file()
+            test_path = row.get("sf7b", {}).get("verification", {}).get("core_test_source")
+            assert test_path is None or (ROOT / test_path).is_file()
+            work = row["task"]
+            if work:
+                assert work["id"] not in tasks and work["feature"] == row["id"]
+                assert work["template"] in doc["task_templates"] and work["status"] == "open"
+                tasks.add(work["id"])
+    for path in doc["evidence_documents"].values():
+        assert (ROOT / path).is_file()
+    return len(tasks)
+
+
+def encode(doc):
+    """One indexed record per line keeps diffs readable without repeating schema data."""
+    def value(value_):
+        if isinstance(value_, list) and value_ and isinstance(value_[0], dict):
+            return "[\n" + ",\n".join(f"    {compact(row)}" for row in value_) + "\n  ]"
+        return compact(value_)
+    return "{\n" + ",\n".join(f"  {compact(key)}: {value(val)}" for key, val in doc.items()) + "\n}\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=pathlib.Path, help="directory with the private research tables")
+    parser.add_argument("--write", action="store_true", help="regenerate the tracked JSON from --archive")
+    args = parser.parse_args()
+    if args.write and args.archive is None:
+        parser.error("--write requires --archive")
+    if args.archive is not None:
+        expected = encode(build(args.archive))
+        if args.write:
+            OUTPUT.write_text(expected, encoding="utf-8", newline="\n")
+        elif OUTPUT.read_text(encoding="utf-8") != expected:
+            sys.exit("Published register differs from the reconciliation of the archive.")
+    count = validate(json.loads(OUTPUT.read_text(encoding="utf-8")))
+    print(f"Coverage register valid. Open feature tasks: {count}.")
+
+
+if __name__ == "__main__":
+    main()
