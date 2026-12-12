@@ -11,6 +11,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "research/FEATURE_COVERAGE.json"
+STARTUP = ROOT / "research/REFERENCE_CATALOG_STARTUP.json"
 INPUTS = (
     "REGISTRY_COVERAGE", "SCHEMA_COVERAGE", "UNRESOLVED_REGISTRATIONS",
     "EFFECTS_CATALOG", "RUNTIME_ROUTE_COVERAGE",
@@ -26,6 +27,7 @@ EVIDENCE = {
     "completion": "docs/verification/A51_TASK3_4_COMPLETION_20261212.md",
     "priority": "research/EFFECT_PARITY.md",
     "sf7b_previous": "TEST_REPORT.md",
+    "catalog_startup": "docs/verification/A51_TASK3_5_CATALOG_20261212.md",
 }
 CATALOG = "core/src/main/kotlin/lab/sf7b/core/Catalog.kt"
 EDITOR = "app/src/main/java/lab/sf7b/EditorModel.kt"
@@ -270,6 +272,77 @@ def load_inputs(source):
                   for n, p in files.items()}
 
 
+def build_startup_catalog(doc, snapshot):
+    """Keep process initialization and visible selectors as different measurements."""
+    groups = {g["id"]: g for g in doc["groups"]}
+    slots = {r["id"]: r for r in doc["registrations"]}
+    features = {f["id"]: f for f in doc["features"]}
+    assert snapshot["schema"] == 1
+    assert snapshot["one_apk_sha256"] == doc["apps"]["onelab"]["runtime"]["historical_installed_sha256"]
+    assert snapshot["glitch_apk_sha256"] == doc["apps"]["glitch"]["sha256"]
+    expected_one = [g["id"] for g in doc["groups"] if g["app"] == "onelab"]
+    assert [g["group"] for g in snapshot["one_groups"]] == expected_one
+    skipped = set(snapshot["one_unmatched_registration_ids"])
+    assert len(skipped) == 1
+    skipped_id, = skipped
+    skipped_feature, = slots[skipped_id]["alternatives"]
+    assert features[skipped_feature["feature"]]["class"].endswith(".CircleListPainter")
+    one_ids = collections.defaultdict(set)
+    one_groups = []
+    for observed in snapshot["one_groups"]:
+        group = groups[observed["group"]]
+        assert group["label"] == observed["name"]
+        rows = observed["initialized"]
+        assert [row[0] for row in rows] == [id_ for id_ in group["registration_ids"] if id_ not in skipped]
+        for id_, procedure_id in rows:
+            assert procedure_id
+            alternative, = slots[id_]["alternatives"]
+            one_ids[procedure_id].add(alternative["feature"])
+        one_groups.append({"group": group["id"], "observed_initializations": len(rows)})
+    shared = [{"startup_id": k, "feature_ids": sorted(v)} for k, v in one_ids.items() if len(v) > 1]
+    assert {item["startup_id"] for item in shared} == {"load-image"}
+    assert len(one_ids) == 449 and sum(g["observed_initializations"] for g in one_groups) == 586
+
+    indexes = snapshot["glitch_visible_menu_indexes"]
+    assert indexes == [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20]
+    group_by_index = {i: group for group in groups.values() if group["app"] == "glitch"
+                      and group["kind"] == "effect-group" for i in group["menu_indexes"]}
+    glitch_groups = []
+    checks = {row["index"]: row["labels"] for row in snapshot["glitch_selector_checks"]}
+    for i in indexes:
+        group = group_by_index[i]
+        entries = [slots[id_] for id_ in group["registration_ids"]]
+        kept = [slot for slot in entries if not slot["conditional_null"]]
+        if i in checks:
+            static_labels = [{features[a["feature"]]["label"] for a in slot["alternatives"]} for slot in kept]
+            assert len(static_labels) == len(checks[i])
+            assert all(observed in expected for observed, expected in zip(checks[i], static_labels, strict=True))
+        glitch_groups.append({
+            "menu_index": i, "group": group["id"], "selector_slots": len(kept),
+            "slot_ids": [e["id"] for e in kept],
+            "observed_selector_order": checks.get(i),
+            "excluded_dev_slots": [e["id"] for e in entries if e["conditional_null"]],
+        })
+    glitch_total = sum(group["selector_slots"] for group in glitch_groups)
+    assert glitch_total == 258
+    return {
+        "snapshot_sha256": sha(STARTUP),
+        "evidence": "catalog_startup",
+        "onelab": {
+            "basis": "cold-start-registration-log",
+            "initializations": 586, "distinct_procedure_ids": len(one_ids),
+            "groups": one_groups, "unmatched_registration_ids": sorted(skipped),
+            "shared_procedure_ids": shared, "visible_ui_denominator": None,
+        },
+        "glitch": {
+            "basis": "observed-toolbar-and-static-selector-cardinality",
+            "observed_groups": len(glitch_groups), "projected_builtin_selector_slots": glitch_total,
+            "groups": glitch_groups, "excluded_menu_dev_indexes": [5, 18],
+            "excluded_menu_separator_indexes": [6, 19], "unique_algorithm_denominator": None,
+        },
+    }
+
+
 def build(source):
     data, inputs = load_inputs(source)
     reg, schemas, unresolved, inventory, runtime = (data[n] for n in INPUTS)
@@ -463,6 +536,7 @@ def build(source):
             {"id": "runtime.portable-one", "task": "4.3", "question": "Восстановление в чистой библиотеке без исходного URI."},
         ],
     }
+    output["startup_catalog"] = build_startup_catalog(output, json.loads(STARTUP.read_text(encoding="utf-8")))
     validate(output)
     return output
 
@@ -575,6 +649,8 @@ def validate(doc):
                 tasks.add(work["id"])
     for path in doc["evidence_documents"].values():
         assert (ROOT / path).is_file()
+    snapshot = json.loads(STARTUP.read_text(encoding="utf-8"))
+    assert doc["startup_catalog"] == build_startup_catalog(doc, snapshot)
     return len(tasks)
 
 
