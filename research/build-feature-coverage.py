@@ -12,6 +12,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "research/FEATURE_COVERAGE.json"
 STARTUP = ROOT / "research/REFERENCE_CATALOG_STARTUP.json"
+ONE_VISIBLE = ROOT / "research/ONE_LAB_VISIBLE_CATALOG.json"
 INPUTS = (
     "REGISTRY_COVERAGE", "SCHEMA_COVERAGE", "UNRESOLVED_REGISTRATIONS",
     "EFFECTS_CATALOG", "RUNTIME_ROUTE_COVERAGE",
@@ -28,6 +29,7 @@ EVIDENCE = {
     "priority": "research/EFFECT_PARITY.md",
     "sf7b_previous": "TEST_REPORT.md",
     "catalog_startup": "docs/verification/A51_TASK3_5_CATALOG_20261212.md",
+    "one_visible_catalog": "docs/verification/A51_TASK3_5_ONE_VISIBLE_20261212.md",
 }
 CATALOG = "core/src/main/kotlin/lab/sf7b/core/Catalog.kt"
 EDITOR = "app/src/main/java/lab/sf7b/EditorModel.kt"
@@ -343,6 +345,107 @@ def build_startup_catalog(doc, snapshot):
     }
 
 
+def build_one_visible_catalog(doc, startup, observed):
+    assert observed["schema"] == 1 and observed["account"] == "FREE"
+    assert observed["apk_sha256"] == startup["one_apk_sha256"]
+    startup_groups = {g["name"]: g["initialized"] for g in startup["one_groups"]}
+    slots = {r["id"]: r for r in doc["registrations"]}
+    features = {f["id"]: f for f in doc["features"]}
+
+    def placement(slot_id, procedure, label):
+        alt, = slots[slot_id]["alternatives"]
+        return {"registration": slot_id, "procedure": procedure, "feature": alt["feature"], "title": label}
+
+    def reconcile_surfaces(surfaces):
+        panes = []
+        seen = collections.defaultdict(list)
+        for surface in surfaces:
+            group = surface["startup_group"]
+            initialized = startup_groups[group]
+            position_by_procedure = {pid: (i, slot) for i, (slot, pid) in enumerate(initialized)}
+            assert len(position_by_procedure) == len(initialized)
+            matched, positions = [], []
+            for procedure, label, badge in surface["cards"]:
+                index, slot_id = position_by_procedure[procedure]
+                assert badge in ("unbadged", "PLUS", "PRO")
+                row = dict(placement(slot_id, procedure, label), badge=badge)
+                matched.append(row)
+                positions.append(index)
+                seen[(procedure, row["feature"])].append({"surface": group, "registration": slot_id})
+            assert len(positions) == len(set(positions)), f"Repeated card in visible group: {group}"
+            shown = set(positions)
+            panes.append({
+                "startup_group": group, "ui": surface["ui"], "visible_cards": matched,
+                "matches_initialization_order": positions == sorted(positions),
+                "not_seen_in_completed_carousel": [pid for i, (_, pid) in enumerate(initialized) if i not in shown],
+            })
+        assert len({p["startup_group"] for p in panes}) == len(panes)
+        return panes, seen
+
+    panes, seen = reconcile_surfaces(observed["preset_surfaces"])
+    procedure_panes, procedure_seen = reconcile_surfaces(observed["procedure_surfaces"])
+    assert len(panes) == 6
+    duplicates = [
+        {"procedure": pid, "feature": feature, "placements": places}
+        for (pid, feature), places in sorted(seen.items()) if len(places) > 1
+    ]
+
+    checkpoints = []
+    for check in observed["access_checks"]:
+        pid = check["procedure"]
+        slot_id, = [slot for slot, proc in startup_groups[check["startup_group"]] if proc == pid]
+        link = placement(slot_id, pid, check["title"])
+        panel, = [p for p in panes + procedure_panes if p["startup_group"] == check["startup_group"]]
+        card, = [row for row in panel["visible_cards"] if row["procedure"] == pid]
+        assert card["title"] == check["title"] and card["badge"] == check["badge"]
+        checkpoints.append(dict(link, **{
+            k: check[k] for k in ("startup_group", "badge", "outcome")
+        }))
+
+    base_classes = collections.defaultdict(set)
+    for entries in startup_groups.values():
+        for slot, pid in entries:
+            alt, = slots[slot]["alternatives"]
+            f = features[alt["feature"]]
+            if f["type"] == "effect-type":
+                base_classes[pid].add(f["class"])
+    declaration_index = group_by(
+        [r for r in doc["preset_declarations"] if not r["preview"] and r["label"]],
+        lambda r: (r["owner_class"].removeprefix("L").removesuffix(";").replace("/", "."), r["label"].casefold()),
+    )
+    variant_declarations = []
+    for variant in doc["variants"]:
+        owners = base_classes[variant["base_id"]] | set(variant["target_class_candidates"])
+        declaration, = [r for owner in sorted(owners)
+                        for r in declaration_index.get((owner, variant["variant"].casefold()), [])]
+        visible = any(feature == variant["feature"] for _, feature in seen)
+        variant_declarations.append({
+            "feature": variant["feature"], "base_procedure": variant["base_id"],
+            "variant": variant["variant"], "declaration": declaration["id"],
+            "seen_in_audited_preset_surfaces": visible,
+        })
+    assert len(variant_declarations) == 10
+    badges = collections.Counter(card["badge"] for panel in panes for card in panel["visible_cards"])
+    return {
+        "snapshot_sha256": sha(ONE_VISIBLE), "evidence": "one_visible_catalog", "account": "FREE",
+        "visible_preset_cards_in_audited_surfaces": sum(len(p["visible_cards"]) for p in panes),
+        "distinct_matched_preset_identities": len(seen), "duplicate_references": duplicates,
+        "preset_cards_by_badge": dict(badges), "preset_surfaces": panes,
+        "procedure_surfaces": procedure_panes,
+        "procedure_duplicate_references": [
+            {"procedure": pid, "feature": feature, "placements": places}
+            for (pid, feature), places in sorted(procedure_seen.items()) if len(places) > 1
+        ],
+        "cross_type_duplicate_references": [
+            {"procedure": pid, "feature": feature, "placements": seen[(pid, feature)] + procedure_seen[(pid, feature)]}
+            for pid, feature in sorted(seen.keys() & procedure_seen.keys())
+        ],
+        "access_checks": checkpoints,
+        "named_variant_declarations": variant_declarations,
+        "all_visible_procedure_denominator": None, "paid_execution_verified": False,
+    }
+
+
 def build(source):
     data, inputs = load_inputs(source)
     reg, schemas, unresolved, inventory, runtime = (data[n] for n in INPUTS)
@@ -537,6 +640,9 @@ def build(source):
         ],
     }
     output["startup_catalog"] = build_startup_catalog(output, json.loads(STARTUP.read_text(encoding="utf-8")))
+    output["one_visible_catalog"] = build_one_visible_catalog(
+        output, json.loads(STARTUP.read_text(encoding="utf-8")), json.loads(ONE_VISIBLE.read_text(encoding="utf-8"))
+    )
     validate(output)
     return output
 
@@ -651,6 +757,8 @@ def validate(doc):
         assert (ROOT / path).is_file()
     snapshot = json.loads(STARTUP.read_text(encoding="utf-8"))
     assert doc["startup_catalog"] == build_startup_catalog(doc, snapshot)
+    one_visible = json.loads(ONE_VISIBLE.read_text(encoding="utf-8"))
+    assert doc["one_visible_catalog"] == build_one_visible_catalog(doc, snapshot, one_visible)
     return len(tasks)
 
 
