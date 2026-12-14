@@ -42,19 +42,24 @@ class ProjectFiles(val directory: File) {
     val assets = File(directory, "assets")
     var recoveredFromBackup: Boolean = false; private set
     init { require(assets.mkdirs() || assets.isDirectory) { "Cannot create project storage" } }
-    @Synchronized fun save(doc: Document) {
+    @Synchronized fun save(doc: Document, requireResources: Boolean = false) {
+        if (requireResources) validateResources(doc)
         val encoded=Codec.encode(doc);val bytes = encoded.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_MANIFEST_BYTES) { "Document exceeds 32 MB" }
         val current=File(directory,"document.json")
         if(runCatching{readBounded(current)}.getOrNull()==encoded)return
-        writeJsonWithBackup(current, File(directory, "last-good.json"), encoded) { Codec.decode(it) }
+        writeJsonWithBackup(current, File(directory, "last-good.json"), encoded) {
+            val previous = Codec.decode(it)
+            if (requireResources) validateResources(previous)
+        }
     }
-    @Synchronized fun load(): Document? {
+    @Synchronized fun load(requireResources: Boolean = false): Document? {
         recoveredFromBackup = false
         val current = File(directory, "document.json"); val previous = File(directory, "last-good.json")
         if (!current.exists() && !previous.exists()) return null
-        return try { Codec.decode(readBounded(current)) } catch (first: Exception) {
-            try { Codec.decode(readBounded(previous)).also { recoveredFromBackup = true } } catch (_: Exception) { throw IOException("The project and recovery copy could not be opened", first) }
+        fun read(file: File) = Codec.decode(readBounded(file)).also { if (requireResources) validateResources(it) }
+        return try { read(current) } catch (first: Exception) {
+            try { read(previous).also { recoveredFromBackup = true } } catch (_: Exception) { throw IOException("The project and recovery copy could not be opened", first) }
         }
     }
     fun validateResources(doc: Document) {
@@ -177,7 +182,7 @@ class ProjectLibrary(private val filesDir: File) {
     }
     @Synchronized fun open(id: String): OpenProject {
         var stored = find(id); val directory = directory(id); val files = ProjectFiles(directory)
-        val document = files.load() ?: error("Missing project document"); files.validateResources(document)
+        val document = files.load(requireResources=true) ?: error("Missing project document")
         if(files.recoveredFromBackup)warn("Recovered previous project version: ${document.name}",RecoveryNotice(RecoveryKind.DOCUMENT_BACKUP,id,document.name))
         if(stored.name!=document.name||stored.width!=document.width||stored.height!=document.height){
             stored=stored.copy(name=document.name,width=document.width,height=document.height)
@@ -192,7 +197,7 @@ class ProjectLibrary(private val filesDir: File) {
         store.validateResources(doc)
         val saved=try{store.load()}catch(_:IOException){null}
         if(saved==doc&&!store.recoveredFromBackup){if(thumbnail!=null)saveThumbnail(id,thumbnail,doc);return entry(old)}
-        store.save(doc)
+        store.save(doc, requireResources=true)
         val updated = old.copy(name = doc.name, width = doc.width, height = doc.height, updatedAt = maxOf(System.currentTimeMillis(), old.updatedAt + 1), revision = old.revision + 1)
         writeMetadata(directory, updated)
         replaceIndex(index.copy(projects = index.projects.map { if (it.id == id) updated else it }))
@@ -210,10 +215,9 @@ class ProjectLibrary(private val filesDir: File) {
     }
     @Synchronized fun rename(id: String, name: String): ProjectEntry = save(id, open(id).document.copy(name = checkedName(name)))
     @Synchronized fun duplicate(id: String, name: String? = null, check: () -> Unit = {}): ProjectEntry {
-        val source = open(id); val previousActive = index.activeId
-        val copied = publish(source.document.copy(name = checkedName(name ?: "${source.document.name.take(195)} copy")), source.directory, check = check).entry
-        setActive(previousActive)
-        return copied
+        val source = open(id)
+        return publish(source.document.copy(name = checkedName(name ?: "${source.document.name.take(195)} copy")),
+            source.directory, activate=false, check=check).entry
     }
     @Synchronized fun delete(id: String) {
         find(id); val original = directory(id); val retired = File(root, ".deleted-$id-${uid()}")
@@ -248,7 +252,7 @@ class ProjectLibrary(private val filesDir: File) {
     }
     private fun directory(id: String): File { require(validId(id)) { "Invalid project ID" }; return File(root, id) }
     private fun entry(info: StoredProject): ProjectEntry = ProjectEntry(info.id, info.name, info.updatedAt, info.width, info.height, File(directory(info.id), "thumbnail.png").takeIf { it.isFile }, info.revision)
-    private fun publish(document: Document, source: File?, forcedId: String = uid(), check: () -> Unit = {}): OpenProject {
+    private fun publish(document: Document, source: File?, forcedId: String = uid(), activate: Boolean = true, check: () -> Unit = {}): OpenProject {
         document.validate(); require(validId(forcedId) && !directory(forcedId).exists()) { "Duplicate project ID" }
         val stage = File(root, ".create-${uid()}"); val store = ProjectFiles(stage)
         try {
@@ -264,7 +268,7 @@ class ProjectLibrary(private val filesDir: File) {
             store.save(document); val now = System.currentTimeMillis(); val stored = StoredProject(forcedId, document.name, now, document.width, document.height)
             writeMetadata(stage, stored); check(); atomicReplace(stage, directory(forcedId))
             // A published directory can be recovered if the subsequent index update is interrupted.
-            replaceIndex(index.copy(activeId = forcedId, projects = index.projects + stored))
+            replaceIndex(index.copy(activeId = if (activate) forcedId else index.activeId, projects = index.projects + stored))
             return OpenProject(entry(stored), directory(forcedId), document)
         } finally { stage.deleteRecursively() }
     }

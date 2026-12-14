@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,7 @@ import lab.sf7b.core.ProjectEntry
                     }catch(_:Exception){null}catch(_:OutOfMemoryError){null}
                 }}}
                 Column{
-                    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceContainer).clickable(enabled=!model.working){model.openLibraryProject(entry.id)}){
+                    Box(Modifier.testTag("project:${entry.id}").fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceContainer).clickable(enabled=!model.working){model.openLibraryProject(entry.id)}){
                         thumbnail?.let{Image(it.asImageBitmap(),entry.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
                         if(thumbnail==null)Text("${entry.width}×${entry.height}",Modifier.align(Alignment.Center).padding(3.dp),fontSize=10.sp)
                         Box(Modifier.align(Alignment.TopEnd)){
