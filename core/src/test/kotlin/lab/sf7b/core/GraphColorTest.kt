@@ -50,6 +50,52 @@ class GraphColorTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun bandingMixAndHiddenReferenceSurviveCacheAndSave() {
+        val base = Document.canvas(3,3,red).addLayer(Layer(id="map",color=blue,visible=false))
+        val owner = base.layers.first().id
+        val source = base.layer("map").head
+        val own = base.addEffect(owner,Catalog.newEffect("low_freq_banding"))
+        for ((mix, expected) in listOf(0f to red, .5f to 0xff800080.toInt(), 1f to blue)) {
+            val dual = own.copy(nodes=own.nodes.map {
+                if (it.kind=="effect") it.copy(inputs=it.inputs+source,effect=it.effect.copy(mix=mix)) else it
+            })
+            checkPixels(dual, IntArray(9) { expected }, own)
+            checkPixels(own, IntArray(9) { red }, dual)
+            checkPixels(dual.addEffect(owner,Effect("invert")), IntArray(9) { expected xor 0xffffff })
+        }
+    }
+
+    @Test fun bandingReadsSmallMapEdgesWithoutTransparentPadding() {
+        val map = Layer(id="map",kind="image",asset="assets/grid.png",visible=false)
+        val base = Document.canvas(6,6,black).addLayer(map)
+        fun connected(d: Document): Document {
+            val doc = d.addEffect(d.layers.first().id,
+                Catalog.newEffect("low_freq_banding").copy(params=mapOf("count" to 1f)))
+            return doc.copy(nodes=doc.nodes.map {
+                if (it.kind=="effect" && it.effect.supportsReference)
+                    it.copy(inputs=it.inputs + d.layer("map").head) else it
+            })
+        }
+        val raw = connected(base)
+        // The 2x2 map has first and last centres at 1.5 and 4.5 on a 6x6 canvas.
+        val expected = IntArray(36) { i ->
+            val x = i%6
+            val y = i/6
+            val left = x <= 1
+            Pixels.mix(if (left) red else green, if (left) blue else -1, (y-1)/3f)
+        }
+        checkPixels(raw,expected)
+        val processed = connected(base.addEffect("map",Effect("invert")))
+        // A processed source must still be evaluated through the graph.
+        checkPixels(processed, IntArray(36) { i ->
+            val y = i/6
+            val x = if (i%6 == 0) 0 else 5
+            val c = Pixels.mix(if (x==0) red else green, if (x==0) blue else -1, (y-1)/3f)
+            val opacity = if (y==0 || y==5) 113 else 170
+            Pixels.premul((opacity shl 24) or (c.inv() and 0xffffff))
+        }, raw)
+    }
+
     @Test fun switchingSecondSourceToMaskDoesNotReuseItsPixels() {
         val base = Document.canvas(1,1,red).addLayer(Layer(id="map",color=blue,visible=false))
         val d = base.addEffect(base.layers.first().id,Effect("low_freq_banding",algorithmVersion=2))

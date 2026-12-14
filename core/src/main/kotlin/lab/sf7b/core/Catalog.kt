@@ -111,14 +111,24 @@ object Catalog {
             }
         })
     }
+    private val bandingV3 = currentOverrides.getValue("low_freq_banding").let { old ->
+        old.copy(algorithmVersion = 3, params = old.params.map { param ->
+            when (param.id) {
+                "count" -> param.copy(min = 1f, max = 100f, default = 4f)
+                "cell_size" -> param.copy(default = 1f)
+                else -> param
+            }
+        })
+    }
+    private val versionThree = listOf(patchworkV3, bandingV3).associateBy { it.id }
     val effects:List<Definition> = legacyEffects.map {
-        if (it.id == patchworkV3.id) patchworkV3 else currentOverrides[it.id] ?: it
+        versionThree[it.id] ?: currentOverrides[it.id] ?: it
     }
     fun byId(id:String):Definition=effects.firstOrNull{it.id==id}?:error("Unknown effect: $id")
     fun definition(id:String,algorithmVersion:Int):Definition=when(algorithmVersion){
         1->legacyEffects.firstOrNull{it.id==id}?:error("Unknown effect: $id")
         2->currentOverrides[id]?:throw IllegalArgumentException("Unsupported effect version: $id/$algorithmVersion")
-        3 -> patchworkV3.takeIf { it.id == id }
+        3 -> versionThree[id]
             ?: throw IllegalArgumentException("Unsupported effect version: $id/$algorithmVersion")
         else->throw IllegalArgumentException("Unsupported effect version: $id/$algorithmVersion")
     }

@@ -1,5 +1,9 @@
 # Сопоставление пяти приоритетных эффектов
 
+## 5.2 · Low Freq Banding v3
+
+[Результаты A51](../docs/verification/A51_TASK5_2_BANDING_20261214.md) для ColorPickAngular и LowFreqBanding. Проверены два диапазона лучей и смена Source 2 в One Lab. [Diff](BANDING_DIFF.json) разделяет сравнение с оригиналами и расхождения предпросмотра с экспортом. Alpha One Lab по JPEG неизвестна. Для Glitch внешняя карта отдельно не проверена.
+
 ## 5.1 · Patchwork Break v3
 
 [Сравнение BreakDichotomic](../docs/verification/A51_TASK5_1_PATCHWORK_20261214.md) выполнено для трёх пар PNG. Подтверждено совпадение Android и JVM. [Различия с Glitch](PATCHWORK_DIFF.json) сохраняются. Итог 3.6 ниже относится к состоянию до 5.1.

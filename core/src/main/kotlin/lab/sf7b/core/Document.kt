@@ -15,7 +15,7 @@ fun uid(): String = UUID.randomUUID().toString()
 @Serializable data class Effect(val id: String, val params: Map<String, Float> = emptyMap(), val seed: Long = 7, val enabled: Boolean = true, val mix: Float = 1f, val palette: List<Int> = listOf(0xff101020.toInt(),0xff246bce.toInt(),0xfff7cd86.toInt()), val curves: List<List<Point>> = List(4) { listOf(Point(0f,0f),Point(1f,1f)) }, val mask: Mask? = null, val algorithmVersion: Int = 1) {
     @kotlinx.serialization.Transient private val resolved = Catalog.definition(id,algorithmVersion).params.associate{it.id to it.default}+params
     val supportsReference: Boolean
-        get() = id == "displacement" || (id == "low_freq_banding" && algorithmVersion == 2)
+        get() = id == "displacement" || (id == "low_freq_banding" && algorithmVersion in 2..3)
 
     fun p(key: String): Float = resolved[key] ?: 0f
     @kotlinx.serialization.Transient val radians:Double=(resolved["angle"]?:0f)*PI/180

@@ -60,6 +60,16 @@ class CoverageTests(unittest.TestCase):
         BUILD["record_patchwork_check"](self.doc)
         self.assertEqual(json.loads(RAW), self.doc)
 
+    def test_banding_checks_cover_both_variants(self):
+        BUILD["record_banding_check"](self.doc)
+        self.assertEqual(json.loads(RAW), self.doc)
+        rows = [r for r in self.doc["features"] if r["sf7b"]["symbol"] == "low_freq_banding"]
+        self.assertEqual(Counter(r["app"] for r in rows), {"onelab": 1, "glitch": 1})
+        for row in rows:
+            verification = row["sf7b"]["verification"]
+            for key in ("core_test_source", "android", "a51", "comparison"):
+                self.assertTrue((BUILD["ROOT"] / verification[key]).is_file())
+
     def test_missing_task(self):
         next(r for r in self.doc["preset_declarations"] if r["task"])["task"] = None
         self.rejected()

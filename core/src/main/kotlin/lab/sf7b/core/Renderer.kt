@@ -27,7 +27,13 @@ class Renderer(private val pool:SurfacePool,private val sources:SourceProvider,p
             check();val n=nodes.getValue(id)
             val key=if(cacheable(n))keys[id]else null
             if(key!=null)cache?.open(pool,key,w,h)?.let{check();completed++;progress(completed.toFloat()/doc.nodes.size);return@getOrPut it}
-            val inputs=n.inputs.map{evaluate(it)}
+            val inputs = n.inputs.mapIndexed { index, input ->
+                // An unmodified color map has its own pixel centres. Fitting it to
+                // a transparent layer first would attenuate every edge sample.
+                val rawMap = index == 1 && n.kind == "effect" && n.effect.enabled &&
+                    n.effect.mix > 0 && n.effect.id == "low_freq_banding" && n.effect.algorithmVersion == 3
+                if (rawMap) bandingMap(nodes.getValue(input)) ?: evaluate(input) else evaluate(input)
+            }
             val raw=when(n.kind){"source"->source(doc.layer(n.layer));"blend"->blend(inputs,n);"mask"->maskSurface(inputs[0],n.maskData);"layer"->layerOutput(inputs[0],doc.layer(n.layer).mask);else->if(n.effect.enabled&&n.effect.mix>0)effect(inputs[0],n.effect,inputs.getOrNull(1))else inputs[0]}
             val output=if(n.maskInput.isEmpty())raw else applyNodeMask(raw,if(n.kind=="effect")inputs[0]else null,evaluate(n.maskInput))
             if(key!=null)cache?.store(key,output,check)
@@ -59,6 +65,13 @@ class Renderer(private val pool:SurfacePool,private val sources:SourceProvider,p
         "bloom","multi_distort"->e.algorithmVersion==2&&e.p("intensity")==0f
         else->false
     }
+    private fun bandingMap(node: Node): Surface? {
+        if (node.kind != "source" || node.maskInput.isNotEmpty()) return null
+        val layer = document.layer(node.layer)
+        if (layer.kind != "image" || layer.transform != Transform()) return null
+        return sources.image(layer.asset, w, h)
+    }
+
     private fun source(layer:Layer):Surface {
         val sourceScale=layer.transform.scale.coerceAtLeast(1f)
         val image=when(layer.kind){"image"->sources.image(layer.asset,max(1,(w*sourceScale).roundToInt()),max(1,(h*sourceScale).roundToInt()));"text"->sources.text(layer,w,h);else->null}

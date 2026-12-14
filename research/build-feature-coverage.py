@@ -512,6 +512,21 @@ def record_patchwork_check(doc):
     })
 
 
+def record_banding_check(doc):
+    ids = {"glitch.reg.4c417170ec36066f61db": ".ColorPickAngular",
+           "onelab.reg.f489513b204bd93066e6": ".LowFreqBanding"}
+    rows = {r["id"]: r for r in doc["features"]}
+    for key, suffix in ids.items():
+        row = rows[key]
+        assert row["class"].endswith(suffix) and row["sf7b"]["symbol"] == "low_freq_banding"
+        row["sf7b"].update(status="implemented-with-differences", verification={
+            "core_test_source": "core/src/test/kotlin/lab/sf7b/core/BandingTest.kt",
+            "core_result": "passed-v3", "android": "app/src/androidTest/java/lab/sf7b/BandingDeviceTest.kt",
+            "a51": "docs/verification/A51_TASK5_2_BANDING_20261214.md",
+            "comparison": "research/BANDING_DIFF.json",
+        })
+
+
 def build(source):
     data, inputs = load_inputs(source)
     reg, schemas, unresolved, inventory, runtime = (data[n] for n in INPUTS)
@@ -716,6 +731,7 @@ def build(source):
     output.update(build_inventory(output))
     output["summary"]["known_scope_denominator"] = len(output["coverage_units"])
     record_patchwork_check(output)
+    record_banding_check(output)
     validate(output)
     return output
 

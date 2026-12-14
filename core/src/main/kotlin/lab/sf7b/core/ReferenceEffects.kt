@@ -11,12 +11,14 @@ object ReferenceEffects {
 
     fun render(pool: SurfacePool, input: Surface, effect: Effect, width: Int, height: Int,
                docWidth: Int, docHeight: Int, check: () -> Unit = {},reference:Surface?=null): Surface? {
-        val modern = effect.id == "patchwork_break" && effect.algorithmVersion == 3
+        val modern = effect.algorithmVersion == 3 && (effect.id == "patchwork_break" || effect.id == "low_freq_banding")
         if (!modern && (effect.algorithmVersion != 2 || effect.id !in ids)) return null
         require(width == input.width && height == input.height && docWidth > 0 && docHeight > 0)
-        val pixel: PixelOperation = if (modern) patchworkV3(input, effect, docWidth, docHeight, check) else when (effect.id) {
-            "random_pixelate" -> pixelate(input, effect, docWidth, docHeight,check)
-            "patchwork_break" -> patchwork(input, effect, docWidth, docHeight,check)
+        val pixel: PixelOperation = when {
+            modern && effect.id == "low_freq_banding" -> banding(input, reference ?: input, effect, docWidth, docHeight)
+            modern -> patchworkV3(input, effect, docWidth, docHeight, check)
+            effect.id == "random_pixelate" -> pixelate(input, effect, docWidth, docHeight,check)
+            effect.id == "patchwork_break" -> patchwork(input, effect, docWidth, docHeight,check)
             else -> angularPick(input,reference?:input, effect, docWidth, docHeight)
         }
         val result = pool.create(width, height)
@@ -194,6 +196,64 @@ object ReferenceEffects {
                 }
             }
             border(sample(source, qx, qy, docWidth, docHeight), last, lastX, lastY, e, docHeight)
+        }
+    }
+
+    /** V3 uses pixel centres and premultiplied RGBA throughout. An unmodified map can
+     * have its own extent. Processed graph inputs already use canvas coordinates. */
+    private fun banding(source: Surface, ref: Surface, e: Effect, w: Int, h: Int): PixelOperation {
+        val count = e.p("count").roundToInt().coerceIn(1, 100)
+        val sweep = if (e.p("reference") < .5f) 360.0 else 180.0
+        fun snap(v: Double) = if (abs(v) < 1e-7) 0f else v.toFloat()
+        val rays = Array(count) { i ->
+            val a = Math.toRadians(e.p("angle") + sweep * i / count)
+            snap(cos(a)) to snap(sin(a))
+        }
+        val sameGrid = ref.width == source.width && ref.height == source.height
+        val unit = if (sameGrid) 1f else h.toFloat() / ref.height
+        // Inset by half a working pixel at both ends. A document pixel would
+        // move the first preview column off the boundary when downsampled.
+        val spanX = if (sameGrid) w - w.toFloat() / ref.width else (ref.width - 1) * unit
+        val spanY = if (sameGrid) h - h.toFloat() / ref.height else (ref.height - 1) * unit
+        val rotation = Math.toRadians(e.p("rotation").toDouble())
+        val size = e.p("cell_size")
+        // Project the transformed diagonal onto the axes. A collapsed axis gets one pixel.
+        val stepX = max(1f, abs(spanX * cos(rotation) - spanY * sin(rotation)).toFloat() * size)
+        val stepY = max(1f, abs(spanX * sin(rotation) + spanY * cos(rotation)).toFloat() * size)
+        val originX = w * (.5f + e.p("offset_x")) - stepX * .5f
+        val originY = h * (.5f + e.p("offset_y")) - stepY * .5f
+        fun remainder(p: Float, origin: Float, step: Float): Float {
+            val d = p - origin
+            val r = (d - floor(d / step) * step).coerceIn(0f, step)
+            return if (min(r, step - r) <= 2 * step.ulp) 0f else r
+        }
+        fun travel(offset: Float, step: Float, direction: Float): Float = when {
+            direction == 0f -> Float.POSITIVE_INFINITY
+            offset == 0f || offset == step -> 0f
+            direction > 0f -> (step - offset) / direction
+            else -> -offset / direction
+        }
+        return PixelOperation { x, y ->
+            val target = sample(source, x, y, w, h)
+            val u = remainder(x, originX, stepX)
+            val v = remainder(y, originY, stepY)
+            var best = target
+            var score = Long.MAX_VALUE
+            for ((dx, dy) in rays) {
+                val t = min(travel(u, stepX, dx), travel(v, stepY, dy))
+                val qx = x + dx * t
+                val qy = y + dy * t
+                val candidate = if (sameGrid) sample(ref, qx, qy, w, h) else ref.sample(
+                    ((qx - w * .5f) / unit + (ref.width - 1) * .5f).coerceIn(0f, ref.width - 1f),
+                    ((qy - h * .5f) / unit + (ref.height - 1) * .5f).coerceIn(0f, ref.height - 1f))
+                val d = distance(target, candidate)
+                if (d < score) {
+                    best = candidate
+                    score = d
+                    if (score == 0L) break
+                }
+            }
+            best
         }
     }
 

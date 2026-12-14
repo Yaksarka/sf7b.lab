@@ -2,7 +2,7 @@
 
 # Tasks
 
-Порядок и условия перехода — [design.md](design.md). Прогресс 21/43. Остановка перед 5.2. Исходники и OpenSpec находятся в одном корне текущего checkout.
+Порядок и условия перехода — [design.md](design.md). Прогресс 22/43. Остановка перед 5.3. Исходники и OpenSpec находятся в одном корне текущего checkout.
 
 ## 1. Контрольная точка и candidate11
 
@@ -55,7 +55,8 @@
 
 - [x] 5.1 Patchwork Break: подтвердить геометрию, режимы, palette, seed и scale/alpha на нескольких fixtures; сохранить diff и ограничения.
   - 14.12.2026. [Patchwork Break v3](../../../docs/verification/A51_TASK5_1_PATCHWORK_20261214.md) проверен в ядре и на A51. Три PNG совпали между JVM и Android. [Diff с Glitch](../../../research/PATCHWORK_DIFF.json) показывает различия.
-- [ ] 5.2 Low Freq Banding: подтвердить смысл параметров, source2, границы/случайность и preview/export; сохранить diff и ограничения.
+- [x] 5.2 Low Freq Banding: подтвердить смысл параметров, source2, границы/случайность и preview/export; сохранить diff и ограничения.
+  - 14.12.2026. [Low Freq Banding v3](../../../docs/verification/A51_TASK5_2_BANDING_20261214.md) проверен на A51. Два угловых диапазона, Source 2, край, смена seed и шесть пар preview/export. [Diff](../../../research/BANDING_DIFF.json) включает два PNG Glitch и два JPEG One Lab.
 - [ ] 5.3 Multi Distort: подтвердить поле искажений, sampling, seed и масштаб; сохранить проверки координат/пикселей и сравнения оригинала.
 - [ ] 5.4 Random Pixelate: подтвердить распределение/размер блоков, palette, seed и alpha; сохранить сравнения нескольких настроек/размеров.
 - [ ] 5.5 Bloom: подтвердить порог, blur, смешивание, края/alpha и масштаб; сохранить export comparisons и CPU/GPU bounds.

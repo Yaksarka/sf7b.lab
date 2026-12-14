@@ -87,7 +87,7 @@ class ReferenceEffectsTest {
             val restored=ProjectFiles(imported).unpack(bytes.toByteArray().inputStream())
             assertEquals(withSource2,restored)
             val node=restored.nodes.first{it.kind=="effect"}
-            assertEquals(2,node.effect.algorithmVersion);assertEquals(2,node.inputs.size)
+            assertEquals(3,node.effect.algorithmVersion);assertEquals(2,node.inputs.size)
         } finally {dir.deleteRecursively();imported.deleteRecursively()}
     }
 }
