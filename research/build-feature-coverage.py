@@ -13,11 +13,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "research/FEATURE_COVERAGE.json"
 STARTUP = ROOT / "research/REFERENCE_CATALOG_STARTUP.json"
 ONE_VISIBLE = ROOT / "research/ONE_LAB_VISIBLE_CATALOG.json"
+ENTRY_POINTS = ROOT / "research/REFERENCE_ENTRY_POINTS.json"
 INPUTS = (
     "REGISTRY_COVERAGE", "SCHEMA_COVERAGE", "UNRESOLVED_REGISTRATIONS",
     "EFFECTS_CATALOG", "RUNTIME_ROUTE_COVERAGE",
 )
 EVIDENCE = {
+    "dex_entries": "research/REFERENCE_ENTRY_POINTS.json",
     "apk": "docs/verification/reference-task3.1-20261114.md",
     "registry": "docs/verification/reference-task3.2-20261114.md",
     "schemas": "docs/verification/reference-task3.3-20261114.md",
@@ -81,6 +83,8 @@ UPDATES = {
     "glitch.effects.navigation": ("interaction", "december", "Пройдены доступные группы и примеры из пакетов. Точный состав runtime не установлен."),
 }
 ADDITIONAL_ROUTES = {
+    "one.navigation.sparkle": ("navigation", "Sparkle", "Условная группа вне стартового каталога",
+                               "unknown", "dex_entries", "Статическая ветвь D1.d с 13 ссылками. Вход на A51 не проверен."),
     "one.effects.quicksilver": ("effect", "Quicksilver", "Distort → Free This Week", "export", "december", "Разовое предложение недели; JPEG 2000×1500."),
     "one.bookmarks.restore-clean-library": ("project", "Восстановление переносимой закладки", "Bookmarks → Import", "unknown", "completion", "Импорт .lab в чистом профиле без исходного URI не проверен."),
     "glitch.settings.bookmarks-ui": ("settings", "Video and Bookmarks UI", "Settings → Video and Bookmarks", "interaction", "december", "Переключатель проверен, возвращён в Deactivated."),
@@ -580,6 +584,9 @@ def build(source):
                 old = old_classes.get(target.get("prior_catalog_id"), {})
                 label_sources = (
                     ("static-label", target.get("declared_label") or target.get("variant")),
+                    ("constructor-argument", next((a["value"] for a in target.get("constructor_string_arguments", [])
+                                                   if short in ("BasicSymmetryWithLocusGL", "ShapesGL")), None)),
+                    ("factory-name", target.get("factory") if short == "Presets" else None),
                     ("weak-catalog-label", old.get("display_name_declared")),
                     ("behavior-contract-label", preferred_label), ("class-name", short),
                 )
@@ -644,10 +651,10 @@ def build(source):
     assert all(r["app"] in apps for r in classes)
     source_summary = reg["summary"]
     output = {
-        "schema_version": 1, "date_msk": "2026-12-14", "apps": apps,
+        "schema_version": 2, "date_msk": "2026-12-14", "apps": apps,
         "input_manifests": inputs, "evidence_documents": EVIDENCE,
         "scope": {
-            "static": "Полный учёт позиций в выбранных корнях 3.2 и деклараций исторического class-selector.",
+            "static": "Версионные позиции каталога и сценарии. Вложенные варианты, альтернативы и проверки сохраняются отдельно.",
             "runtime": "Маршруты двух конкретных установок A51; состояние лицензии и локальные условия сохранены.",
             "unknown": "Знаменатели уникальных механизмов и реально доступного каталога неизвестны. Статические ссылки, вызовы фабрик и видимость не суммируются.",
             "payload": "Экспортируются метаданные подписей параметров. Тела графов, код, палитры и ресурсы оригиналов остаются в приватном архиве.",
@@ -662,7 +669,7 @@ def build(source):
             "reference_alias_sets": source_summary["alias_reference_sets"],
             "archived_class_candidates": source_summary["raw_class_candidates"],
             "named_preset_declarations": len(inventory["named_preset_constructions"]),
-            "named_preset_previews": sum(p["is_preview"] for p in inventory["named_preset_constructions"]),
+            "named_preset_previews": sum(len(p["sites"]) for p in preset_declarations if p["preview"]),
             "preset_declaration_identity_groups": len(preset_declarations),
             "archived_routes": len(runtime["routes"]), "documented_routes": len(routes),
             "runtime_routes_by_status": dict(collections.Counter(r["runtime"] for r in routes)),
@@ -684,7 +691,7 @@ def build(source):
         "additional_constructions": [dict(row, route="glitch.tools.adjustments") for row in reg["additional_constructions"]],
         "unresolved_registrations": unresolved["entries"],
         "unresolved_scope": [
-            {"id": "runtime.denominator", "task": "6.5", "question": "Видимость, скрытые, dev и условные позиции обоих приложений."},
+            {"id": "runtime.denominator", "task": "6.5", "question": "Какие единицы известного реестра реально доступны при каждой лицензии и конфигурации?"},
             {"id": "static.parameter-context", "task": "3.6", "question": "Условия, units, defaults и dispatch, для которых архив знает только вычисляемый или контекстный вид."},
             {"id": "runtime.portable-one", "task": "4.3", "question": "Восстановление в чистой библиотеке без исходного URI."},
         ],
@@ -694,6 +701,8 @@ def build(source):
         output, json.loads(STARTUP.read_text(encoding="utf-8")), json.loads(ONE_VISIBLE.read_text(encoding="utf-8"))
     )
     output["declaration_owners"], output["entry_audit"] = reconcile_entries(output)
+    output.update(build_inventory(output))
+    output["summary"]["known_scope_denominator"] = len(output["coverage_units"])
     validate(output)
     return output
 
@@ -707,17 +716,27 @@ def group_by(rows, key):
 
 def build_preset_declarations(catalog):
     result = {}
+    snapshot = json.loads(ENTRY_POINTS.read_text(encoding="utf8"))
+    dex = {tuple(s[:3]): s for s in snapshot["sites"]}
     for row in catalog["named_preset_constructions"]:
         source = [row["class_name"], row["method"], row["dex_code_unit"]]
+        _, _, _, label, mask, mode = dex[row["class_name"][1:-1].replace("/", "."), *source[1:]]
+        assert mode == "named" and label == row["label"]
+        preview = not bool(mask & 32)
+        # Preserve the former key even for corrected archive flags.
         key = [row["class_name"], row["label"], row["is_preview"], digest(row["expression"])]
         id_ = stable_id("onelab.preset-declaration", key)
         item = result.setdefault(id_, {
             "id": id_, "app": "onelab", "owner_class": row["class_name"],
-            "label": (names([row["label"]]) or [None])[0], "preview": row["is_preview"],
+            "label": label, "preview": preview,
             "sites": [], "access": "unknown", "profile": "static-declaration",
             "evidence": ["registry"], "sf7b": sf7b_mapping(),
-            "task": None if row["is_preview"] else task(id_, "preset", "6.3"),
+            "task": None if preview else task(id_, "preset", "6.3"),
         })
+        assert item["preview"] == preview
+        if preview != row["is_preview"]:
+            item["archive_preview"] = row["is_preview"]
+            item["evidence"] = ["registry", "dex_entries"]
         item["sites"].append(source)
     # Compare raw labels before publication filters can collapse different names to None.
     by_name = group_by(catalog["named_preset_constructions"], lambda r: (r["class_name"], r["label"]))
@@ -791,7 +810,7 @@ def reconcile_entries(doc):
             buckets[bucket].append(row["id"])
     assert len(links) == 488
     assert len(buckets["linked-variant"]) == 10
-    assert len(buckets["preview"]) == 109
+    assert len(buckets["preview"]) == 108
     assert sum(map(len, buckets.values())) == 1651
     glitch = doc["startup_catalog"]["glitch"]
     menu = {m["index"]: m for m in doc["glitch_menu"]}
@@ -874,13 +893,242 @@ def reconcile_entries(doc):
 
 
 
+# The unit is a source-specific catalog choice or a workflow. Substeps, views,
+# parameter values and alternate implementations stay testable under the parent.
+WORKFLOWS = {
+    "one": """
+input.image input.restart
+input.generator navigation.generate
+output.save-dialog output.encoding output.resolution-upgrade output.jpeg-file
+output.share
+history.undo-redo
+bookmarks bookmarks.manage
+bookmarks.portable
+bookmarks.import-duplicate bookmarks.restore-clean-library
+custom-effects custom-effects.create
+custom-effects.import
+palettes palettes.edit
+fonts fonts.add
+menu settings.overview
+settings.appearance
+settings.ui-level
+settings.menus
+settings.gestures
+settings.performance
+settings.account
+settings.about
+time.video time.video-selection time.video-render
+time.touch-recording time.touch-recording-motion
+effects.navigation tools.basics tools.markup navigation.style navigation.transmogrify navigation.expert
+navigation.search
+navigation.favorites
+navigation.weekly-promo
+navigation.sparkle
+projects""",
+    "glitch": """
+load
+camera
+history
+save
+share
+menu settings.overview
+tools.adjustments
+tools.crop
+tools.eraser
+tools.aoe
+bookmarks
+time.video
+time.frame
+projects
+custom-effects
+palettes
+fonts
+effects.navigation navigation.preset-packs
+settings.bookmarks-ui
+settings.aoe-ui
+settings.save-format
+output.batch""",
+}
+
+
+def build_inventory(doc):
+    dex = json.loads(ENTRY_POINTS.read_text(encoding="utf8"))
+    startup = json.loads(STARTUP.read_text(encoding="utf8"))
+    audit = doc["entry_audit"]
+    features = {f["id"]: f for f in doc["features"]}
+    routes = {r["id"]: r for r in doc["routes"]}
+    slots = {s["id"]: s for s in doc["registrations"]}
+    classes = {c["class"]: c for c in doc["class_candidates"] if c["app"] == "onelab"}
+    owners = group_by([i for i, f in features.items() if f["app"] == "onelab"], lambda i: features[i]["class"])
+    roots = {(m, pc) for m, pcs in dex["one_root_calls"].items() for pc in pcs}
+    expected = {("m6.H2." + g["location"][0], g["location"][1]) for g in doc["groups"] if g["app"] == "onelab"}
+    assert len(expected) == 51 and roots == expected | {
+        ("m6.H2.D", 14), ("m6.H2.F", 14), ("com.google.android.gms.internal.measurement.D1.d", 181)}
+    sparkle = []
+    for cls in dex["sparkle"]:
+        feature, = owners[cls]
+        sparkle.append(feature)
+    assert len(set(sparkle)) == len(sparkle) == 13
+    assert not dex["glitch_group_calls"]
+    candidates = {c["id"]: c for c in doc["class_candidates"] if c["task"]}
+    refs = dex["external_class_refs"]
+    assert len(candidates) == 525 and refs.keys() <= candidates.keys()
+    adjustment, = doc["additional_constructions"]
+    candidate_bins = collections.defaultdict(list)
+    for i, row in candidates.items():
+        if i not in refs:
+            reason = "no-external-new-or-static-field"
+        elif row["app"] == "onelab":
+            assert not set(refs[i]).intersection(dex["one_root_calls"])
+            reason = "outside-registration-roots"
+        elif row["class"] == adjustment["class_name"]:
+            assert adjustment["route"] in routes
+            reason = adjustment["route"]
+        else:
+            assert all(".effect.groups." in m for m in refs[i])
+            reason = "library-group-only"
+        candidate_bins[reason].append(i)
+
+    # The archive tracks expressions. The DEX also includes nonliteral calls
+    # and factories. One factory body can expand to many variant inputs.
+    archived = {(c[1:-1].replace("/", "."), m, pc): r for r in doc["preset_declarations"]
+                for c, m, pc in r["sites"]}
+    seen, extra = set(), []
+    families = collections.defaultdict(list)
+    for cls, method, pc, label, mask, source in dex["sites"]:
+        key = cls, method, pc
+        assert key not in seen
+        seen.add(key)
+        if key in archived:
+            r = archived[key]
+            assert r["label"] == label and r["preview"] == (not mask & 32)
+        elif source == "named":
+            extra.append((cls, method, pc, label, not mask & 32))
+        if source == "named":
+            families[cls].append((pc, not mask & 32))
+        elif source == "map":
+            assert key == ("m6.H2", "X", 89)
+        else:
+            assert source in {"combine-a", "combine-b", "poker"}
+            calls = (dex["checks"]["poker_copy_and_calls"] if source == "poker"
+                     else range(dex["checks"]["combine_inputs"][int(source == "combine-b")]))
+            for index in calls:
+                extra.append((cls, source, index, None, False))
+                families[cls].append((index, False))
+    assert archived.keys() <= seen and len(seen) == 1795 and len(extra) == 158
+    for cls, pcs in dex["map_inputs"].items():
+        assert cls not in families
+        for pc in pcs:
+            extra.append((cls, "map-input", pc, None, False))
+            families[cls].append((pc, False))
+    supplements = []
+    for cls, method, index, label, preview in extra:
+        key = [cls, method, index]
+        ident = stable_id("onelab.variant-input", key)
+        supplements.append({
+            "id": ident, "app": "onelab", "owner": classes[cls]["id"], "source": key,
+            "label": label, "preview": preview, "access": "unknown", "evidence": ["dex_entries"],
+            "sf7b": sf7b_mapping(), "task": None if preview else task(ident, "preset", "6.3"),
+        })
+    assert len(supplements) == 203
+    variants = []
+    for cls, inputs in sorted(families.items()):
+        previews = sum(preview for _, preview in inputs)
+        # Arithmetic on source inputs only. A runtime list can be inherited,
+        # assembled conditionally, or have duplicate keys.
+        threshold = dex["checks"]["selector_thresholds_without_with_preview"][int(previews > 0)]
+        variants.append({"owner": classes[cls]["id"], "direct_registrations": owners.get(cls, []),
+                         "inputs": len(inputs), "preview_inputs": previews,
+                         "meets_threshold_by_input_count": len(inputs) >= threshold})
+    assert sum(r["inputs"] for r in variants) == len(archived) + len(supplements)
+
+    # Each registration ID belongs to exactly one choice, including dev-only
+    # entries. Branch-specific tasks are retained even when the choice is shared.
+    aliases = {p["reserve"]: p["primary"] for p in audit["glitch_pp4_class_label_schema_matches"]}
+    branch = slots[audit["glitch_exclusive_slot"]]
+    first, second = [a["feature"] for a in branch["alternatives"]]
+    aliases[second] = first
+    assert len(aliases) == 19 and not aliases.keys() & set(aliases.values())
+    choices = group_by(sorted(features), lambda i: aliases.get(i, i))
+    assert len(choices) == 750
+    units = {i: {"id": i, "app": features[i]["app"], "kind": "choice", "members": members,
+                 "routes": []} for i, members in choices.items()}
+    for route in routes.values():
+        if route.get("feature_refs"):
+            ident, = route["feature_refs"]
+            units[aliases.get(ident, ident)]["routes"].append(route["id"])
+    # Toolbar and editor paths exercise the same operation. This assignment
+    # does not propagate a successful export to every underlying tool.
+    tool_paths = {"adjust": "adjust", "rotate": "rotate", "crop": "crop", "eraser": "eraser",
+                  "text": "text", "text-font": "text", "text-transform": "text",
+                  "shape": "shape-circle", "combine": "blend-with-mask"}
+    initialized = group_by([p for g in startup["one_groups"] for p in g["initialized"]], lambda p: p[1])
+    for path, uid in tool_paths.items():
+        ident, = {a["feature"] for slot, _ in initialized[uid] for a in slots[slot]["alternatives"]}
+        units[ident]["routes"].append("one.tools." + path)
+    for prefix, lines in WORKFLOWS.items():
+        for line in lines.strip().splitlines():
+            ids = [prefix + "." + name for name in line.split()]
+            primary = ids[0]
+            assert primary not in units
+            units[primary] = {"id": primary, "app": routes[primary]["app"], "kind": "workflow",
+                              "members": [], "routes": ids}
+    assigned = [i for u in units.values() for i in u["routes"]]
+    assert len(assigned) == len(set(assigned)) == len(routes) and set(assigned) == routes.keys()
+    assert all(routes[i]["app"] == u["app"] for u in units.values() for i in u["routes"])
+    assert all(features[i]["task"] for i in features)
+    assert all(routes[i]["task"] or routes[i].get("feature_refs") for i in routes)
+    # Observation means at least one real card or action, never inferred from
+    # startup or from the selector size. Keep all subroute statuses independent.
+    visible = doc["one_visible_catalog"]
+    badges = {card["feature"]: card["badge"]
+              for panel in visible["procedure_surfaces"] + visible["preset_surfaces"]
+              for card in panel["visible_cards"]}
+    ordered = {aliases.get(a["feature"], a["feature"])
+               for g in doc["startup_catalog"]["glitch"]["groups"] if g["observed_selector_order"]
+               for slot in g["slot_ids"] for a in slots[slot]["alternatives"]}
+    assert len(ordered) == 29
+    counts = collections.Counter()
+    for ident, unit in units.items():
+        statuses = sorted({routes[i]["runtime"] for i in unit["routes"]})
+        card = ident in badges or ident in ordered
+        unit["a51"] = {"card": card, "one_badge": badges.get(ident), "route_statuses": statuses}
+        if card:
+            tier = "card"
+        elif set(statuses) & {"observed", "interaction", "export"}:
+            tier = "route"
+        elif set(statuses) & {"access-gated", "unavailable"}:
+            tier = "blocked-route"
+        else:
+            tier = "no-direct-observation"
+        counts[tier] += 1
+    assert sum(counts.values()) == len(units) == 800
+    summary = {
+        "evidence_partition": dict(counts),
+        "observed_card_or_route": counts["card"] + counts["route"],
+        "unit": "app-specific catalog choice or workflow, including conditional and unconfirmed contracts",
+        "by_app": {app: dict(collections.Counter(u["kind"] for u in units.values() if u["app"] == app))
+                   for app in doc["apps"]},
+        "total": len(units), "feature_ids": len(features), "route_ids": len(routes),
+        "only_unknown_routes": [i for i, u in units.items() if u["kind"] == "workflow"
+                                and all(routes[r]["runtime"] == "unknown" for r in u["routes"])],
+        "dex_snapshot_sha256": sha(ENTRY_POINTS), "sparkle_feature_refs": sparkle,
+        "candidate_partition": dict(candidate_bins), "variant_input_sites": len(archived) + len(extra),
+        "selector_input_families": len(variants),
+    }
+    return {"coverage_units": list(units.values()), "coverage_basis": summary,
+            "variant_inputs": supplements, "variant_families": variants}
+
+
+
 def validate(doc):
     collections_by_key = ("groups", "registrations", "features", "class_candidates",
-                          "preset_declarations", "routes", "parameter_profiles", "product_requirements")
+                          "preset_declarations", "routes", "parameter_profiles", "product_requirements", "variant_inputs")
     indexes = {key: {row["id"]: row for row in doc[key]} for key in collections_by_key}
     assert sum(map(len, indexes.values())) == sum(len(doc[k]) for k in collections_by_key)
     ids = [row_id for index in indexes.values() for row_id in index]
     assert len(ids) == len(set(ids)), "ID collision"
+    assert doc["schema_version"] == 2
     stats = doc["summary"]
     groups, registrations, features = (indexes[k] for k in collections_by_key[:3])
     groups_by_app = collections.Counter(row["app"] for row in groups.values())
@@ -914,7 +1162,7 @@ def validate(doc):
     assert collections.Counter(r["kind"] for r in features.values()) == stats["canonical_registration_identities"]
     sites = [tuple(site) for row in doc["preset_declarations"] for site in row["sites"]]
     assert len(sites) == len(set(sites)) == stats["named_preset_declarations"] == 1654
-    assert sum(len(row["sites"]) for row in doc["preset_declarations"] if row["preview"]) == stats["named_preset_previews"] == 109
+    assert sum(len(row["sites"]) for row in doc["preset_declarations"] if row["preview"]) == stats["named_preset_previews"] == 108
     assert len(doc["preset_declarations"]) == stats["preset_declaration_identity_groups"]
     assert len(indexes["class_candidates"]) == stats["archived_class_candidates"] + 5 == 1275
     for row in indexes["class_candidates"].values():
@@ -925,7 +1173,7 @@ def validate(doc):
     tasks = set()
     for route in doc["routes"]:
         assert all(features[id_]["runtime_route"] == route["id"] for id_ in route.get("feature_refs", []))
-    for key in ("features", "routes", "preset_declarations", "class_candidates", "product_requirements"):
+    for key in ("features", "routes", "preset_declarations", "class_candidates", "product_requirements", "variant_inputs"):
         for row in doc[key]:
             assert set(row.get("evidence", [])) <= doc["evidence_documents"].keys()
             path = row.get("sf7b", {}).get("source")
@@ -944,6 +1192,10 @@ def validate(doc):
     one_visible = json.loads(ONE_VISIBLE.read_text(encoding="utf-8"))
     assert doc["one_visible_catalog"] == build_one_visible_catalog(doc, snapshot, one_visible)
     assert (doc["declaration_owners"], doc["entry_audit"]) == reconcile_entries(doc)
+    assert doc["summary"]["known_scope_denominator"] == len(doc["coverage_units"])
+    for key, value in build_inventory(doc).items():
+        assert doc[key] == value, key
+    assert len(tasks) == 3125
     return len(tasks)
 
 
@@ -957,6 +1209,8 @@ def encode(doc):
 
 
 def main():
+    if not __debug__:
+        sys.exit("Validation requires assertions. Disable Python optimization.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=pathlib.Path, help="directory with the private research tables")
     parser.add_argument("--write", action="store_true", help="regenerate the tracked JSON from --archive")
