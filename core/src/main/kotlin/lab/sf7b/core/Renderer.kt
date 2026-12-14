@@ -64,6 +64,32 @@ class Renderer(private val pool:SurfacePool,private val sources:SourceProvider,p
         val image=when(layer.kind){"image"->sources.image(layer.asset,max(1,(w*sourceScale).roundToInt()),max(1,(h*sourceScale).roundToInt()));"text"->sources.text(layer,w,h);else->null}
         if(image!=null&&image.width==w&&image.height==h&&layer.transform==Transform())return image
         val output=pool.create(w,h)
+        if(layer.kind=="solid" && layer.transform==Transform()) {
+            val row=IntArray(w).apply { fill(Pixels.premul(layer.color)) }
+            for(y in 0 until h) { check(); output.writeRow(y,row) }
+            output.seal()
+            return output
+        }
+        if(layer.kind=="generator" && layer.generator.id=="checker" && layer.transform==Transform()) {
+            // Два вида строк. Порядок округления совпадает с source и generate на границах клеток.
+            val e=layer.generator
+            val size=max(.002f,e.p("size"))
+            val colors=intArrayOf(Pixels.premul(e.palette.first()),Pixels.premul(e.palette.last()))
+            val rows=Array(2) { IntArray(w) }
+            for(x in 0 until w) {
+                val lx=(((x+.5f)/w-.5f)*aspect)/aspect+.5f
+                val parity=floor(lx*w/longSide/size).toInt() and 1
+                rows[0][x]=colors[parity]
+                rows[1][x]=colors[1-parity]
+            }
+            for(y in 0 until h) {
+                check()
+                val ly=((y+.5f)/h-.5f)+.5f
+                output.writeRow(y,rows[floor(ly*h/longSide/size).toInt() and 1])
+            }
+            output.seal()
+            return output
+        }
         val t=layer.transform;val angle=-t.angle*PI/180;val cos=cos(angle).toFloat();val sin=sin(angle).toFloat()
         val imageRatio=if(image!=null)image.width.toFloat()/image.height else aspect
         val fitW=if(imageRatio>aspect)1f else imageRatio/aspect
@@ -98,7 +124,23 @@ class Renderer(private val pool:SurfacePool,private val sources:SourceProvider,p
         val reference=ReferenceEffects.render(pool,input,e,w,h,document.width,document.height,check,reference=map)?:ReferenceColorEffects.render(pool,input,e,check)?:PointwiseEffects.render(pool,input,e,check)
         val raw=reference?:if(e.algorithmVersion==2&&e.id=="bloom")bloomV2(input,e)else if(e.algorithmVersion==2&&e.id=="multi_distort")multiDistortV2(input,e)else when(e.id){"bloom"->bloom(input,e);"pixel_sort"->pixelSort(input,e);"floyd_steinberg"->floyd(input,e);else->{
             val out=pool.create(w,h);val row=IntArray(w)
-            for(y in 0 until h){check();for(x in 0 until w)row[x]=pixel(input,e,x,y,map);out.writeRow(y,row)};out.seal();out
+            if(e.id=="waves" && e.radians==0.0) {
+                // При нулевом угле сдвиг один на всю строку, выборка не пересекает строки.
+                val period=max(.002f,e.p("size"))*longSide
+                for(y in 0 until h) {
+                    check()
+                    val shift=sin(y/period*2*PI).toFloat()*e.p("amount")*longSide*.2f
+                    for(x in 0 until w) {
+                        val u=x+shift
+                        val left=floor(u).toInt()
+                        row[x]=Pixels.mix(input.get(left,y),input.get(left+1,y),u-left)
+                    }
+                    out.writeRow(y,row)
+                }
+            } else {
+                for(y in 0 until h){check();for(x in 0 until w)row[x]=pixel(input,e,x,y,map);out.writeRow(y,row)}
+            }
+            out.seal();out
         }}
         if(e.mix==1f&&e.mask==null)return raw
         val out=pool.create(w,h)

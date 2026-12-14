@@ -11,6 +11,54 @@ import javax.imageio.ImageIO
 import kotlin.math.*
 
 class GraphicsTest {
+    @Test fun checkerRowsPreserveEdgesAndPremultipliedPaletteEndpoints() {
+        val root = Files.createTempDirectory("checker-rows").toFile()
+        try {
+            for ((w,h) in listOf(381 to 257,257 to 381)) {
+                val colors=listOf(0x408000ff,0xff00ff00.toInt(),0x8000ffff.toInt())
+                val generator=Effect("checker",mapOf("size" to 17f/max(w,h)),palette=colors)
+                val doc=Document(width=w,height=h).addLayer(Layer(kind="generator",generator=generator))
+                SurfacePool(File(root,uid()),tileSize=31,residentPlanes=false).use { pool ->
+                    val out=Renderer(pool,source(pool,fixture("drawing"))).render(doc,w,h)
+                    for(y in 0 until h) {
+                        val expected=IntArray(w) { x -> if((x/17+y/17)%2==0) 0x40200040 else 0x80008080.toInt() }
+                        assertArrayEquals(expected,out.readRow(y))
+                    }
+                }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun oddCanvasNonLocalChainMatchesResidentWithForcedDiskTiles() {
+        val root = Files.createTempDirectory("sf7b-edges").toFile()
+        try {
+            val width = 389
+            val height = 263
+            val image = BufferedImage(width,height,BufferedImage.TYPE_INT_ARGB)
+            for(y in 0 until height) for(x in 0 until width) {
+                image.setRGB(x,y,((x*3+y) shl 24) or ((y and 255) shl 16) or (x*11 and 65535))
+            }
+            val doc = Document(width=width,height=height)
+                .addLayer(Layer(id="in",kind="image",asset="assets/input.png"))
+                .addEffect("in",Effect("waves",mapOf("amount" to .81f)))
+                .addEffect("in",Effect("waves",mapOf("angle" to 37f,"amount" to .33f)))
+                .addEffect("in",Effect("bloom",mapOf("radius" to .02f)))
+                .addEffect("in",Effect("multi_distort",seed=743))
+            fun renderTiles(side: Int,resident: Boolean): IntArray {
+                return SurfacePool(File(root,uid()),side,memoryBytes=if(resident) 24*1024*1024 else 1024*1024,
+                    residentPlanes=resident,persistOnClose=false).use { pool ->
+                    val out = Renderer(pool,source(pool,image)).render(doc,width,height)
+                    IntArray(width*height).also { pixels ->
+                        for(y in 0 until height) out.readRow(y).copyInto(pixels,y*width)
+                    }
+                }
+            }
+            val expected=renderTiles(128,true)
+            assertTrue(expected.any { Pixels.a(it) in 1..254 })
+            for(size in listOf(31,128)) assertArrayEquals(expected,renderTiles(size,false))
+        } finally { root.deleteRecursively() }
+    }
+
     private val report=File(System.getProperty("sf7b.reportDir","build/verification")).also{it.mkdirs()}
     private fun fixture(kind:String):BufferedImage {
         val image=BufferedImage(256,192,BufferedImage.TYPE_INT_ARGB);val g=image.createGraphics()
