@@ -171,9 +171,9 @@ class ProjectLibrary(private val filesDir: File) {
         while (index.projects.any { it.name == name }) name = "$base (${suffix++})"
         return name
     }
-    @Synchronized fun create(document: Document, resourcesFrom: File? = null, name: String? = null): ProjectEntry {
+    @Synchronized fun create(document: Document, resourcesFrom: File? = null, name: String? = null, check: () -> Unit = {}): ProjectEntry {
         val named = document.copy(name = checkedName(name ?: document.name.takeUnless { it.isBlank() || it == "Untitled" } ?: defaultName()))
-        return publish(named, resourcesFrom).entry
+        return publish(named, resourcesFrom, check = check).entry
     }
     @Synchronized fun open(id: String): OpenProject {
         var stored = find(id); val directory = directory(id); val files = ProjectFiles(directory)

@@ -134,17 +134,26 @@ class EditorModel(app:Application):AndroidViewModel(app) {
         val stage=if(adding)projectDirectory else File(context.cacheDir,"image-import-${uid()}")
         val path="assets/${uid()}.image";val file=File(stage,path);file.parentFile!!.mkdirs()
         var retained=false
-        try{context.contentResolver.openInputStream(uri)!!.use{copyChecked(it,file.outputStream(),check)};val repo=ImageRepository(stage,imageCache,check);val info=repo.inspect(file);repo.ensure(path,256)
+        try{context.contentResolver.openInputStream(uri)!!.use{copyChecked(it,file.outputStream(),check)};val info=ImageRepository(stage,imageCache,check).validateImport(path)
             val l=Layer(name=tr("Изображение","Image"),kind="image",asset=path)
-            if(adding){withContext(Dispatchers.Main){require(activeProjectId==ownerId);commit(document!!.addLayer(l));retained=true;activeLayer=l.id;original=null;home=false}}
-            else{val entry=library.create(Document(width=info.width,height=info.height).addLayer(l),stage);val opened=library.open(entry.id);library.setActive(entry.id);val entries=library.list();withContext(Dispatchers.Main){activate(entry.id,opened.directory,opened.document);projectEntries=entries}}
+            if(adding){withContext(Dispatchers.Main){require(activeProjectId==ownerId);val next=document!!.addLayer(l);next.validate();commit(next);retained=true;activeLayer=l.id;original=null;home=false}}
+            else {
+                val entry=library.create(Document(width=info.width,height=info.height).addLayer(l),stage,check=check)
+                // Once published, finish activation even if cancellation races the main thread.
+                val opened=library.open(entry.id)
+                val entries=library.list()
+                withContext(NonCancellable + Dispatchers.Main) {
+                    activate(entry.id,opened.directory,opened.document)
+                    projectEntries=entries
+                }
+            }
         }catch(e:Throwable){if(!retained)file.delete();throw e}finally{if(!adding)stage.deleteRecursively()}
     }}
     fun replaceImage(uri:Uri,layerId:String,ownerId:String=activeProjectId){work(tr("Смена изображения","Change image")){check->
         require(activeProjectId==ownerId){tr("Проект изменился","The active project changed")};flushSaves()
         val directory=projectDirectory;val path="assets/${uid()}.image";val file=File(directory,path).also{it.parentFile!!.mkdirs()};var retained=false
-        try{context.contentResolver.openInputStream(uri)!!.use{copyChecked(it,file.outputStream(),check)};ImageRepository(directory,imageCache,check).ensure(path,256)
-            withContext(Dispatchers.Main){require(activeProjectId==ownerId);val d=document!!;val layer=d.layer(layerId);require(layer.kind=="image");commit(d.withLayer(layer.copy(asset=path)));retained=true;original=null;home=false}
+        try{context.contentResolver.openInputStream(uri)!!.use{copyChecked(it,file.outputStream(),check)};ImageRepository(directory,imageCache,check).validateImport(path)
+            withContext(Dispatchers.Main){require(activeProjectId==ownerId);val d=document!!;val layer=d.layer(layerId);require(layer.kind=="image");val next=d.withLayer(layer.copy(asset=path));next.validate();commit(next);retained=true;original=null;home=false}
         }catch(e:Throwable){if(!retained)file.delete();throw e}
     }}
     fun importFont(uri:Uri,layerId:String){val ownerId=activeProjectId;val directory=projectDirectory;work(tr("Импорт шрифта","Import font")){check->

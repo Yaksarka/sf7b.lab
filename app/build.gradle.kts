@@ -11,6 +11,10 @@ android {
         versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // Allow instrumentation without installing over the user's editor or its test runner.
+    if (providers.gradleProperty("sf7bImportTest").orNull == "true") {
+        buildTypes.getByName("debug").applicationIdSuffix = ".importcheck"
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildFeatures { compose = true; buildConfig = true }
     signingConfigs.getByName("debug") {

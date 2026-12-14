@@ -6,7 +6,7 @@ import lab.sf7b.core.*
 import java.io.File
 import kotlin.math.*
 
-data class ImageInfo(val width:Int,val height:Int,val orientation:Int,val rawWidth:Int,val rawHeight:Int)
+data class ImageInfo(val width:Int,val height:Int,val orientation:Int,val rawWidth:Int,val rawHeight:Int,val mime:String)
 class ImageRepository(private val project:File,private val cache:File,private val check:()->Unit={}) {
     init{cache.mkdirs()}
     fun inspect(file:File):ImageInfo {
@@ -23,7 +23,16 @@ class ImageRepository(private val project:File,private val cache:File,private va
         }
         val orientation=runCatching{ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION,1)}.getOrDefault(1)
         val turn=orientation in 5..8
-        return ImageInfo(if(turn)opts.outHeight else opts.outWidth,if(turn)opts.outWidth else opts.outHeight,orientation,opts.outWidth,opts.outHeight)
+        return ImageInfo(if(turn)opts.outHeight else opts.outWidth,if(turn)opts.outWidth else opts.outHeight,orientation,opts.outWidth,opts.outHeight,opts.outMimeType!!)
+    }
+    fun validateImport(asset:String):ImageInfo {
+        require(safeAsset(asset))
+        val file=File(project,asset)
+        val info=inspect(file)
+        validateImageContainer(file,info.mime,check)
+        ensure(asset,256)
+        check()
+        return info
     }
     fun ensure(asset:String,maxSide:Int=Int.MAX_VALUE):Pair<File,ImageInfo> {
         require(safeAsset(asset));require(maxSide>0)
@@ -33,7 +42,7 @@ class ImageRepository(private val project:File,private val cache:File,private va
         val info=original.copy(width=width,height=height)
         // Version the decoded representation so old incorrectly decoded planes are never reused.
         val sourceKey=java.security.MessageDigest.getInstance("SHA-256").digest(source.canonicalPath.toByteArray(Charsets.UTF_8)).take(12).joinToString(""){"%02x".format(it)}
-        val final=File(cache,"$sourceKey-${File(asset).name}-${source.length()}-${source.lastModified()}-srgb-v2-${width}x$height.rgba")
+        val final=File(cache,"$sourceKey-${File(asset).name}-${source.length()}-${source.lastModified()}-srgb-v3-${width}x$height.rgba")
         if(final.length()==width.toLong()*height*4){final.setLastModified(System.currentTimeMillis());pruneDecodedCache(final);return final to info}
         pruneDecodedCache(limitBytes=(384L*1024*1024-width.toLong()*height*4).coerceAtLeast(0))
         require(cache.usableSpace>width.toLong()*height*4+32L*1024*1024) { "Not enough storage / Недостаточно места" }
@@ -60,16 +69,16 @@ class ImageRepository(private val project:File,private val cache:File,private va
         for(file in files.sortedBy{it.lastModified()}){if(total<=limitBytes)break;if(file.canonicalPath==protected)continue;val size=file.length();if(file.delete())total-=size}
     }
     private fun decodeBitmap(file:File,info:ImageInfo,width:Int,height:Int):Bitmap {
-        if(android.os.Build.VERSION.SDK_INT>=28){
-            try {
-                val decoded=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,_,_->
-                    decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-                    // ImageDecoder applies EXIF orientation itself; do not apply it again.
-                    decoder.setTargetSize(width,height)
-                }
-                return normalized(decoded,width,height)
-            }catch(_:Exception){check()}
+        // Android 13 on A51 ignores PNG eXIf in ImageDecoder, even when the
+        // caller requests swapped dimensions. Use raw pixels and rotate once.
+        if(android.os.Build.VERSION.SDK_INT>=28 && !(info.mime=="image/png" && info.orientation in 2..8)){
+            val decoded=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,_,_->
+                decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                // JPEG and WebP orientation is already applied here.
+                decoder.setTargetSize(width,height)
+            }
+            return normalized(decoded,width,height)
         }
         val opts=BitmapFactory.Options().apply{
             inPreferredConfig=Bitmap.Config.ARGB_8888;inPreferredColorSpace=ColorSpace.get(ColorSpace.Named.SRGB);inScaled=false
@@ -78,7 +87,7 @@ class ImageRepository(private val project:File,private val cache:File,private va
             var sample=1;while(info.rawWidth/(sample*2)>=rawTargetW&&info.rawHeight/(sample*2)>=rawTargetH)sample*=2
             inSampleSize=sample
         }
-        var bitmap=BitmapFactory.decodeFile(file.path,opts)?:BitmapFactory.decodeFile(file.path)?:error("Image decoder failed / Не удалось декодировать изображение")
+        var bitmap=BitmapFactory.decodeFile(file.path,opts)?:error("Image decoder failed / Не удалось декодировать изображение")
         if(info.orientation!=1){
             val matrix=Matrix().apply{when(info.orientation){2->setScale(-1f,1f);3->setRotate(180f);4->setScale(1f,-1f);5->{setRotate(90f);postScale(-1f,1f)};6->setRotate(90f);7->{setRotate(90f);postScale(1f,-1f)};8->setRotate(-90f)}}
             val rotated=Bitmap.createBitmap(bitmap,0,0,bitmap.width,bitmap.height,matrix,true)
@@ -122,7 +131,7 @@ class AndroidSources(private val project:File,private val pool:SurfacePool,priva
     override fun resourceVersion(asset:String):String? {
         if(asset.isEmpty())return "android-sans-v1:${android.os.Build.FINGERPRINT}"
         val file=File(project,asset)
-        return if(file.isFile)"${file.canonicalPath}:${file.length()}:${file.lastModified()}" else null
+        return if(file.isFile)"srgb-v3:${file.canonicalPath}:${file.length()}:${file.lastModified()}" else null
     }
     private val images=hashMapOf<String,Surface>()
     override fun image(asset:String):Surface=images.getOrPut(asset){val(f,info)=repo.ensure(asset);pool.open(f,info.width,info.height)}

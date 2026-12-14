@@ -16,6 +16,39 @@ class EditorContractTest {
         override fun text(layer:Layer,width:Int,height:Int)=error("Android text is tested on device")
     }
     private fun render(d:Document,w:Int=d.width,h:Int=d.height,tile:Int=32):IntArray {val dir=directory();try{return SurfacePool(dir,tile,memoryBytes=256*1024).use{pool->val surface=Renderer(pool,source(pool)).render(d,w,h);IntArray(w*h).also{all->for(y in 0 until h)surface.readRow(y).copyInto(all,y*w)}}}finally{dir.deleteRecursively()}}
+    @Test fun cancelledImportDuringCopyOrBeforePublicationNeverReplacesTheActiveProject() {
+        val dir = directory()
+        try {
+            val library = ProjectLibrary(dir)
+            val active = library.create(Document.canvas(24,18), name="Existing")
+            val old = library.open(active.id)
+            val index = File(dir,"projects/library.json")
+            val initialIndex = index.readBytes()
+            val source = File(dir,"incoming")
+            val asset = "assets/original.image"
+            val incoming = File(source,asset)
+            incoming.parentFile!!.mkdirs()
+            incoming.writeBytes(ByteArray(160000) { it.toByte() })
+            val doc = Document(width=32,height=24).addLayer(Layer(kind="image",asset=asset))
+            for (afterCopy in listOf(false,true)) {
+                assertThrows(java.util.concurrent.CancellationException::class.java) {
+                    library.create(doc, source, check = {
+                        val stage = index.parentFile!!.listFiles()!!.single { it.name.startsWith(".create-") }
+                        if (if (afterCopy) File(stage,"document.json").exists() else File(stage,asset).length()>0)
+                            throw java.util.concurrent.CancellationException()
+                    })
+                }
+                assertArrayEquals(initialIndex,index.readBytes())
+                assertFalse(index.parentFile!!.list()!!.any { it.startsWith(".create-") })
+                val restored = ProjectLibrary(dir)
+                assertEquals(active.id,restored.activeId())
+                assertEquals(active.id,restored.list().single().id)
+                assertEquals(old.document,restored.open(active.id).document)
+                assertEquals(160000L,incoming.length())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun unchangedSaveKeepsActualRecoveryBytesAndModificationMetadata() {
         val dir=directory()
         try {
