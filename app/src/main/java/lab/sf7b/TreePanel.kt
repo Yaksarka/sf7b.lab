@@ -52,9 +52,9 @@ import lab.sf7b.core.*
     fun label(id:String):String {val n=map[id]?:return model.tr("Нет","None");return(when(n.kind){"source","layer"->d.layer(n.layer).name;"mask"->model.tr("Маска","Mask");"blend"->n.blend;else->Catalog.byId(n.effect.id).en})+" · "+id.takeLast(4)}
     AlertDialog(onDismissRequest=onClose,title={Text(model.tr("Входы узла","Node inputs"))},text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
         if(node.kind!="source")TextButton(onClick={choose=0}){Text("A: ${label(a)}")}
-        if(node.kind=="blend"||node.effect.id=="displacement")TextButton(onClick={choose=1}){Text("B: ${label(b)}")}
+        if(node.supportsSecondInput)TextButton(onClick={choose=1}){Text("B: ${label(b)}")}
         TextButton(onClick={choose=2}){Text(model.tr("Маска: ","Mask: ")+label(mask))}
         if(node.kind=="blend")ChoiceRow(model.tr("Режим","Mode"),mode,BLENDS){mode=it}
         if(choose>=0){if(choose!=0)TextButton(onClick={if(choose==1)b=""else mask="";choose=-1}){Text(model.tr("Нет","None"))};d.nodes.filter{(!it.automatic||it.kind=="layer")&&it.id!=node.id&&(choose!=2||it.kind=="mask")}.forEach{n->TextButton(onClick={when(choose){0->a=n.id;1->b=n.id;2->mask=n.id};choose=-1}){Text(label(n.id))}}}
-    }},confirmButton={TextButton(onClick={try{val inputs=if(node.kind=="source")emptyList()else listOf(a)+listOfNotNull(b.takeIf{it.isNotEmpty()&&(node.kind=="blend"||node.effect.id=="displacement")});val next=d.copy(nodes=d.nodes.map{if(it.id==node.id)it.copy(inputs=inputs,maskInput=mask,blend=mode)else it});next.validate();model.commit(next);onClose()}catch(_:Exception){model.message=model.tr("Связь создаёт цикл или недопустимый вход","Connection creates a cycle or invalid input")}}){Text(model.tr("Применить","Apply"))}},dismissButton={TextButton(onClick=onClose){Text(model.tr("Отмена","Cancel"))}})
+    }},confirmButton={TextButton(onClick={try{val next=d.copy(nodes=d.nodes.map{if(it.id==node.id)it.withInputs(a,b,mask).copy(blend=mode)else it});next.validate();model.commit(next);onClose()}catch(_:Exception){model.message=model.tr("Связь создаёт цикл или недопустимый вход","Connection creates a cycle or invalid input")}}){Text(model.tr("Применить","Apply"))}},dismissButton={TextButton(onClick=onClose){Text(model.tr("Отмена","Cancel"))}})
 }

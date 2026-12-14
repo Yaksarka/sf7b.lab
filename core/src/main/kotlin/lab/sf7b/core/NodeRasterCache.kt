@@ -18,7 +18,7 @@ class NodeRasterCache(private val directory: File, private val namespace: String
     internal fun keys(doc: Document, width: Int, height: Int, sources: SourceProvider, check: () -> Unit = {}): Map<String, String?> {
         val nodes = doc.nodes.associateBy { it.id }
         val result = hashMapOf<String, String?>()
-        val prefix = listOf("sf7b-preview-raster-v4", namespace, "$width,$height", "${doc.version},${doc.width},${doc.height},${doc.colorSpace}")
+        val prefix = listOf("sf7b-preview-raster-v5", namespace, "$width,$height", "${doc.version},${doc.width},${doc.height},${doc.colorSpace}")
         fun key(id: String): String? {
             check()
             if (result.containsKey(id)) return result[id]
@@ -37,6 +37,8 @@ class NodeRasterCache(private val directory: File, private val namespace: String
             } else if (node.kind == "layer") {
                 parts += Codec.json.encodeToString(doc.layer(node.layer).mask)
             }
+            // Маска следует за обычными входами. Без границы source2 совпадает с маской.
+            parts += "inputs=${node.inputs.size}"
             for (input in node.inputs + listOfNotNull(node.maskInput.takeIf { it.isNotEmpty() })) {
                 val child = key(input)
                 if (child == null) { result[id] = null; return null }

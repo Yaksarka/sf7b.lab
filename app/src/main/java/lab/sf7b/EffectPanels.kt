@@ -49,7 +49,7 @@ import kotlin.math.*
     val d=model.document?:return;val node=d.nodes.find{it.id==nodeId};val layer=d.layers.find{it.id==(node?.layer?:model.activeLayer)}?:return
     var effect by remember(nodeId,newId){mutableStateOf(node?.effect?:Catalog.newEffect(newId!!))};val draftId=remember{uid()};val def=Catalog.definition(effect)
     var mapInput by remember(nodeId){mutableStateOf(node?.inputs?.getOrNull(1)?:"")};var maskInput by remember(nodeId){mutableStateOf(node?.maskInput?:"")}
-    val supportsReference=effect.id=="displacement"||(effect.id=="low_freq_banding"&&effect.algorithmVersion==2)
+    val supportsReference=effect.supportsReference
     fun draft():Document {val inputs=listOf(node?.inputs?.first()?:layer.head)+listOfNotNull(mapInput.takeIf{it.isNotEmpty()&&supportsReference});return if(node!=null)d.copy(nodes=d.nodes.map{if(it.id==node.id)it.copy(effect=effect,inputs=inputs,maskInput=maskInput)else it})else d.copy(nodes=d.nodes+Node(id=draftId,inputs=inputs,layer=layer.id,effect=effect,maskInput=maskInput),layers=d.layers.map{if(it.id==layer.id)it.copy(head=draftId)else it}).stack()}
     fun change(e:Effect){effect=e;model.preview(draft())}
     LaunchedEffect(Unit){model.preview(draft())}

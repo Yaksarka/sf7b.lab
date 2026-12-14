@@ -14,6 +14,9 @@ fun uid(): String = UUID.randomUUID().toString()
 @Serializable data class TextData(val text: String = "sf7b.lab", val font: String = "", val size: Float = .12f, val color: Int = -1, val align: String = "center", val lineSpacing: Float = 1.15f, val letterSpacing: Float = 0f, val outline: Float = 0f, val outlineColor: Int = 0xff000000.toInt(), val shadow: Float = 0f)
 @Serializable data class Effect(val id: String, val params: Map<String, Float> = emptyMap(), val seed: Long = 7, val enabled: Boolean = true, val mix: Float = 1f, val palette: List<Int> = listOf(0xff101020.toInt(),0xff246bce.toInt(),0xfff7cd86.toInt()), val curves: List<List<Point>> = List(4) { listOf(Point(0f,0f),Point(1f,1f)) }, val mask: Mask? = null, val algorithmVersion: Int = 1) {
     @kotlinx.serialization.Transient private val resolved = Catalog.definition(id,algorithmVersion).params.associate{it.id to it.default}+params
+    val supportsReference: Boolean
+        get() = id == "displacement" || (id == "low_freq_banding" && algorithmVersion == 2)
+
     fun p(key: String): Float = resolved[key] ?: 0f
     @kotlinx.serialization.Transient val radians:Double=(resolved["angle"]?:0f)*PI/180
     @kotlinx.serialization.Transient val cosine:Float=cos(radians).toFloat()
@@ -25,7 +28,18 @@ fun uid(): String = UUID.randomUUID().toString()
     fun exposed(encoded:Float):Float=exposureCurve?.get((encoded.coerceIn(0f,1f)*4095).roundToInt())?:encoded
 }
 @Serializable data class Layer(val id: String = uid(), val name: String = "Layer", val kind: String = "solid", val asset: String = "", val color: Int = 0, val generator: Effect = Effect("linear_gradient"), val text: TextData = TextData(), val strokes: List<Stroke> = emptyList(), val transform: Transform = Transform(), val opacity: Float = 1f, val visible: Boolean = true, val blend: String = "Normal", val mask: Mask? = null, val head: String = "")
-@Serializable data class Node(val id: String = uid(), val kind: String = "effect", val inputs: List<String> = emptyList(), val layer: String = "", val effect: Effect = Effect("rgb_split"), val blend: String = "Normal", val opacity: Float = 1f, val automatic: Boolean = false, val maskInput:String="", val maskData:Mask=Mask())
+@Serializable data class Node(val id: String = uid(), val kind: String = "effect", val inputs: List<String> = emptyList(), val layer: String = "", val effect: Effect = Effect("rgb_split"), val blend: String = "Normal", val opacity: Float = 1f, val automatic: Boolean = false, val maskInput:String="", val maskData:Mask=Mask()) {
+    val supportsSecondInput: Boolean get() = kind == "blend" || (kind == "effect" && effect.supportsReference)
+
+    fun withInputs(first: String, second: String, mask: String): Node {
+        val edges = when {
+            kind == "source" -> emptyList()
+            supportsSecondInput && second.isNotEmpty() -> listOf(first, second)
+            else -> listOf(first)
+        }
+        return copy(inputs=edges, maskInput=mask)
+    }
+}
 @Serializable data class Frame(val left: Float = 0f, val top: Float = 0f, val width: Float = 1f, val height: Float = 1f, val turn: Int = 0, val flipX: Boolean = false, val flipY: Boolean = false)
 @Serializable data class Document(val version: Int = 1, val name: String = "Untitled", val width: Int = 1080, val height: Int = 1080, val layers: List<Layer> = emptyList(), val nodes: List<Node> = emptyList(), val root: String = "", val frame: Frame = Frame(), val colorSpace: String = "sRGB") {
     val outputWidth: Int get() = max(1, if (frame.turn % 2 == 0) (width * frame.width).roundToInt() else (height * frame.height).roundToInt())
@@ -84,8 +98,7 @@ fun uid(): String = UUID.randomUUID().toString()
             if(id in done)return
             require(visiting.add(id)) { "Cyclic graph" }; val n=ids[id]?:error("Missing node $id")
             require(n.kind in listOf("source","effect","blend","mask","layer"))
-            val secondSource=n.effect.id=="displacement"||(n.effect.id=="low_freq_banding"&&n.effect.algorithmVersion==2)
-            require((n.kind=="source" && n.inputs.isEmpty())||(n.kind=="effect"&&(n.inputs.size==1||(secondSource&&n.inputs.size==2)))||(n.kind=="blend"&&n.inputs.size in 1..2)||(n.kind in listOf("mask","layer")&&n.inputs.size==1))
+            require((n.kind=="source" && n.inputs.isEmpty())||(n.kind=="effect"&&(n.inputs.size==1||(n.supportsSecondInput&&n.inputs.size==2)))||(n.kind=="blend"&&n.inputs.size in 1..2)||(n.kind in listOf("mask","layer")&&n.inputs.size==1))
             if(n.kind=="effect") validateEffect(n.effect)
             require(n.opacity.isFinite()&&n.opacity in 0f..1f && n.blend in BLENDS)
             if(n.kind=="mask")validateMask(n.maskData)
