@@ -35,15 +35,16 @@ private val light=lightColorScheme(primary=Color(0xff006d83),onPrimary=Color.Whi
     val view=LocalView.current
     SideEffect{(view.context as? android.app.Activity)?.let{activity->WindowCompat.getInsetsController(activity.window,view).apply{isAppearanceLightStatusBars=!isDark;isAppearanceLightNavigationBars=!isDark}}}
     MaterialTheme(colorScheme=if(isDark)dark else light){
-        var panel by rememberSaveable{mutableStateOf("")};var newCanvas by remember{mutableStateOf(false)}
+        var panel by rememberSaveable(model.activeProjectId){mutableStateOf("")};var newCanvas by remember{mutableStateOf(false)}
         var expanded by rememberSaveable{mutableStateOf(false)};var collapsed by rememberSaveable{mutableStateOf(false)}
-        var commands by remember{mutableStateOf<EffectCommands?>(null)}
+        var commands by remember(model.activeProjectId,panel){mutableStateOf<EffectCommands?>(null)}
         var projectExportId by rememberSaveable{mutableStateOf<String?>(null)}
         var asLayer by rememberSaveable{mutableStateOf(false)};var fontLayer by rememberSaveable{mutableStateOf("")}
+        var replacementRevision by rememberSaveable{mutableStateOf("")}
         var replacementLayer by rememberSaveable{mutableStateOf("")};var replacementOwner by rememberSaveable{mutableStateOf("")}
         var exportSize by remember{mutableStateOf(Triple(1,1,0))};var presetExport by remember{mutableStateOf<Preset?>(null)}
         var paintTarget by rememberSaveable{mutableStateOf("")};var brushSize by rememberSaveable{mutableFloatStateOf(.025f)};var brushSoft by rememberSaveable{mutableFloatStateOf(.3f)};var brushOpacity by rememberSaveable{mutableFloatStateOf(1f)};var brushColor by rememberSaveable{mutableIntStateOf(-1)};var eraser by rememberSaveable{mutableStateOf(false)};var panMode by rememberSaveable{mutableStateOf(false)}
-        val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){if(replacementLayer.isNotEmpty())model.replaceImage(uri,replacementLayer,replacementOwner)else model.importImage(uri,asLayer)};replacementLayer="";replacementOwner=""}
+        val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){if(replacementLayer.isNotEmpty())model.replaceImage(uri,replacementLayer,replacementOwner,replacementRevision)else model.importImage(uri,asLayer)};replacementLayer="";replacementOwner="";replacementRevision=""}
         val projectPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)model.openProject(uri)}
         val fontPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)model.importFont(uri,fontLayer)}
         val projectSave=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->if(uri!=null)model.saveProject(uri,projectExportId?:model.activeProjectId);projectExportId=null}
@@ -59,7 +60,7 @@ private val light=lightColorScheme(primary=Color(0xff006d83),onPrimary=Color.Whi
             importPreset={presetOpen.launch(arrayOf("application/json","*/*"))},
             exportPreset={p->presetExport=p;presetSave.launch("sf7b-preset.json")},
             exportLibraryProject={id->projectExportId=id;projectSave.launch("${model.projectEntries.find{it.id==id}?.name?:"sf7b"}.sf7blab")},
-            replaceImage={id->replacementLayer=id;replacementOwner=model.activeProjectId;imagePicker.launch(arrayOf("image/jpeg","image/png","image/webp"))}
+            replaceImage={id->replacementLayer=id;replacementOwner=model.activeProjectId;replacementRevision=model.documentRevision;imagePicker.launch(arrayOf("image/jpeg","image/png","image/webp"))}
         )
         val snackbar=remember{SnackbarHostState()}
         val closePanel:()->Unit={model.cancelPreview();panel=""}

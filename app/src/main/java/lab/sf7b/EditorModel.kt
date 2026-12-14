@@ -19,7 +19,6 @@ import lab.sf7b.core.*
 import java.io.*
 import kotlin.math.*
 
-@OptIn(kotlinx.coroutines.FlowPreview::class)
 class EditorModel(app:Application):AndroidViewModel(app) {
     private val context=app
     private val library by lazy{lab.sf7b.core.ProjectLibrary(app.filesDir)}
@@ -29,7 +28,7 @@ class EditorModel(app:Application):AndroidViewModel(app) {
     private val imageCache=File(app.cacheDir,"sources")
     private val preferences=app.getSharedPreferences("editor",0)
     private data class SaveRequest(val id:String,val document:Document?=null,val thumbnail:ByteArray?=null,val barrier:CompletableDeferred<Unit>?=null)
-    private data class RenderRequest(val projectId:String,val directory:File,val document:Document,val revision:Long)
+    private data class RenderRequest(val projectId:String,val directory:File,val document:Document,val revision:Long,val quality:Int)
     private val saveQueue=Channel<SaveRequest>(Channel.UNLIMITED)
     private val renderMutex=Mutex()
     private val thumbnailMutex=Mutex()
@@ -37,6 +36,14 @@ class EditorModel(app:Application):AndroidViewModel(app) {
     private var originalKey=""
     private val input=MutableStateFlow<RenderRequest?>(null)
     private var renderRevision=0L
+    // Меняется даже при возврате к тому же содержимому через Undo/Redo или A → B → A.
+    var documentRevision by mutableStateOf(uid())
+        private set
+    private fun publishDocument(next: Document?) {
+        documentRevision=uid()
+        document=next
+    }
+    private fun RenderRequest.current() = projectId==activeProjectId && revision==renderRevision
     private var reportedRecoveryCount=0
     var activeProjectId by mutableStateOf("");private set
     var projectEntries by mutableStateOf<List<lab.sf7b.core.ProjectEntry>>(emptyList());private set
@@ -77,20 +84,52 @@ class EditorModel(app:Application):AndroidViewModel(app) {
             try{projectEntries=withContext(Dispatchers.IO){library.list()};val id=withContext(Dispatchers.IO){library.activeId()};if(!id.isNullOrEmpty()){val saved=withContext(Dispatchers.IO){library.open(id)};activate(saved.entry.id,saved.directory,saved.document,false)};presets=withContext(Dispatchers.IO){loadPresets()};reportRecoveryNotices()}catch(e:Exception){message=tr("Ошибка восстановления: ","Recovery failed: ")+e.message}finally{loading=false}
         }
         viewModelScope.launch {
-            input.filterNotNull().debounce(80).collectLatest{request->
-                val d=request.document
-                rendering=true
-                try{val result=withContext(Dispatchers.Default){renderMutex.withLock{
-                    val result=renderPreview(d,request.directory)
-                    val first=d.layers.firstOrNull()
-                    if(first!=null){val sourceId="source-${first.id}";val baseline=d.copy(root=sourceId,layers=listOf(first.copy(head=sourceId,mask=null)),nodes=listOf(Node(id=sourceId,kind="source",layer=first.id)));val key=Codec.encode(baseline)
-                        if(original==null||originalKey!=key){val source=renderPreview(baseline,request.directory);withContext(Dispatchers.Main){if(request.projectId==activeProjectId&&request.revision==renderRevision){original=source;originalKey=key}}}
+            input.collectLatest { request ->
+                // Новое значение отменяет прежний расчёт сразу, задержка относится только к старту.
+                if (request==null) return@collectLatest
+                try {
+                    delay(80)
+                    if (!request.current()) return@collectLatest
+                    val d=request.document
+                    val start=SystemClock.elapsedRealtime()
+                    val knownKey=originalKey.takeIf { original!=null }
+                    val (result,base)=withContext(Dispatchers.Default) {
+                        renderMutex.withLock {
+                            val rendered=renderPreview(d,request.directory,request.quality)
+                            val comparison=d.layers.firstOrNull()?.let { first ->
+                                val id="source-${first.id}"
+                                val baseline=d.copy(root=id,layers=listOf(first.copy(head=id,mask=null)),
+                                    nodes=listOf(Node(id=id,kind="source",layer=first.id)))
+                                val key="${request.quality}:"+Codec.encode(baseline)
+                                key to if (knownKey==key) null else renderPreview(baseline,request.directory,request.quality)
+                            }
+                            rendered to comparison
+                        }
                     }
-                    result
-                }};if(request.projectId==activeProjectId&&request.revision==renderRevision){bitmap=result;renderedDocument=d
-                    if(d==document){val thumb=withContext(Dispatchers.Default){val small=Bitmap.createScaledBitmap(result,min(256,result.width),max(1,(result.height*min(1f,256f/result.width)).roundToInt()),true);try{ByteArrayOutputStream().also{small.compress(Bitmap.CompressFormat.PNG,100,it)}.toByteArray()}finally{if(small!==result)small.recycle()}};if(d==document&&request.projectId==activeProjectId)saveQueue.trySend(SaveRequest(request.projectId,d,thumb))}
+                    if (!request.current()) return@collectLatest
+                    if (base==null) original=null else base.second?.let { original=it }
+                    originalKey=base?.first.orEmpty()
+                    bitmap=result
+                    renderedDocument=d
+                    lastTiming=tr("Предпросмотр: ","Preview: ")+"${(SystemClock.elapsedRealtime()-start)/1000f} s"
+                    if (d==document) {
+                        val thumb=withContext(Dispatchers.Default) {
+                            val height=max(1,(result.height*min(1f,256f/result.width)).roundToInt())
+                            val small=Bitmap.createScaledBitmap(result,min(256,result.width),height,true)
+                            try { ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.PNG,100,it) }.toByteArray() }
+                            finally { if (small!==result) small.recycle() }
+                        }
+                        if (request.current() && d==document) saveQueue.trySend(SaveRequest(request.projectId,d,thumb))
+                    }
+                } catch (e:CancellationException) {
+                    throw e
+                } catch (e:OutOfMemoryError) {
+                    if (request.current()) message=tr("Недостаточно памяти. Уменьшите качество предпросмотра в настройках.","Not enough memory. Lower preview quality in Settings.")
+                } catch (e:Exception) {
+                    if (request.current()) message=tr("Ошибка обработки: ","Render error: ")+e.message
+                } finally {
+                    if (request.current()) rendering=false
                 }
-                }catch(_:CancellationException){}catch(e:OutOfMemoryError){message=tr("Недостаточно памяти. Уменьшите качество предпросмотра в настройках.","Not enough memory. Lower preview quality in Settings.")}catch(e:Exception){message=tr("Ошибка обработки: ","Render error: ")+e.message}finally{rendering=false}
             }
         }
     }
@@ -100,22 +139,59 @@ class EditorModel(app:Application):AndroidViewModel(app) {
         val pending=available.drop(reportedRecoveryCount);reportedRecoveryCount=available.size
         if(pending.isNotEmpty())withContext(Dispatchers.Main){message=pending.joinToString("\n\n"){recoveryNoticeText(it,language)}}
     }
-    private fun requestPreview(d:Document){if(activeProjectId.isNotEmpty())input.value=RenderRequest(activeProjectId,activeDirectory,d,++renderRevision)}
+    private fun requestPreview(d:Document) {
+        if (activeProjectId.isEmpty()) return
+        rendering=true
+        input.value=RenderRequest(activeProjectId,activeDirectory,d,++renderRevision,quality)
+    }
     private fun persist(d:Document){saveQueue.trySend(SaveRequest(activeProjectId,d))}
-    suspend fun flushSaves(){val barrier=CompletableDeferred<Unit>();saveQueue.send(SaveRequest(activeProjectId,document,barrier=barrier));barrier.await()}
+    suspend fun flushSaves() {
+        val barrier=CompletableDeferred<Unit>()
+        // Снимок владельца и документа ставится в очередь там же, где commit и Undo.
+        withContext(Dispatchers.Main.immediate) {
+            saveQueue.send(SaveRequest(activeProjectId,document,barrier=barrier))
+        }
+        barrier.await()
+    }
     fun checkpoint(){document?.let{persist(it)}}
-    fun commit(d:Document){try{d.validate();if(d==document)return;document?.let{history.addLast(it)};while(history.size>48)history.removeFirst();future.clear();document=d;undoCount=history.size;redoCount=0;if(d.layers.none{it.id==activeLayer})activeLayer=d.layers.lastOrNull()?.id?:"";requestPreview(d);persist(d)}catch(e:Exception){message=e.message}}
-    fun undo(){if(history.isNotEmpty()){document?.let{future.addLast(it)};val d=history.removeLast();document=d;undoCount=history.size;redoCount=future.size;activeLayer=d.layers.lastOrNull()?.id?:"";requestPreview(d);persist(d)}}
-    fun redo(){if(future.isNotEmpty()){document?.let{history.addLast(it)};val d=future.removeLast();document=d;undoCount=history.size;redoCount=future.size;activeLayer=d.layers.lastOrNull()?.id?:"";requestPreview(d);persist(d)}}
+    fun commit(d:Document) {
+        try {
+            d.validate()
+            if (d==document) return
+            document?.let { history.addLast(it) }
+            while (history.size>48) history.removeFirst()
+            future.clear()
+            if (d.layers.none { it.id==activeLayer }) activeLayer=d.layers.lastOrNull()?.id.orEmpty()
+            if (d.nodes.none { it.id==activeNode }) activeNode=""
+            applyChange(d)
+        } catch (e:Exception) { message=e.message }
+    }
+    private fun applyChange(d:Document) {
+        publishDocument(d)
+        undoCount=history.size
+        redoCount=future.size
+        requestPreview(d)
+        persist(d)
+    }
+    private fun moveHistory(from:ArrayDeque<Document>,to:ArrayDeque<Document>) {
+        if (from.isEmpty()) return
+        document?.let { to.addLast(it) }
+        val d=from.removeLast()
+        activeLayer=d.layers.lastOrNull()?.id.orEmpty()
+        activeNode=""
+        applyChange(d)
+    }
+    fun undo()=moveHistory(history,future)
+    fun redo()=moveHistory(future,history)
     fun preview(d:Document){requestPreview(d)}
     fun cancelPreview(){document?.let{requestPreview(it)}}
     private fun refreshPreview(d:Document){requestPreview(d)}
-    private fun activate(id:String,directory:File,d:Document,edit:Boolean=true){activeProjectId=id;activeDirectory=directory;document=d;history.clear();future.clear();undoCount=0;redoCount=0;activeLayer=d.layers.lastOrNull()?.id?:"";activeNode="";bitmap=null;original=null;originalKey="";renderedDocument=null;home=!edit;requestPreview(d)}
+    private fun activate(id:String,directory:File,d:Document,edit:Boolean=true){activeProjectId=id;activeDirectory=directory;publishDocument(d);history.clear();future.clear();undoCount=0;redoCount=0;activeLayer=d.layers.lastOrNull()?.id?:"";activeNode="";bitmap=null;original=null;originalKey="";renderedDocument=null;home=!edit;requestPreview(d)}
     fun newCanvas(w:Int,h:Int,color:Int){work(tr("Создание проекта","Create project")){_->flushSaves();val entry=library.create(Document.canvas(w,h,color));val opened=library.open(entry.id);val entries=library.list();withContext(Dispatchers.Main){activate(entry.id,opened.directory,opened.document);projectEntries=entries}}}
     fun openLibraryProject(id:String){work(tr("Открытие проекта","Open project")){_->flushSaves();val opened=library.open(id);library.setActive(id);withContext(Dispatchers.Main){activate(id,opened.directory,opened.document)}}}
-    fun renameProject(id:String,name:String){work(tr("Переименование","Rename")){_->flushSaves();library.rename(id,name);val opened=if(id==activeProjectId)library.open(id)else null;val entries=library.list();withContext(Dispatchers.Main){opened?.let{document=it.document;requestPreview(it.document)};projectEntries=entries}}}
+    fun renameProject(id:String,name:String){work(tr("Переименование","Rename")){_->flushSaves();library.rename(id,name);val opened=if(id==activeProjectId)library.open(id)else null;val entries=library.list();withContext(Dispatchers.Main){opened?.let{publishDocument(it.document);requestPreview(it.document)};projectEntries=entries}}}
     fun duplicateProject(id:String){work(tr("Создание копии","Duplicate project")){_->flushSaves();library.duplicate(id);val entries=library.list();withContext(Dispatchers.Main){projectEntries=entries}}}
-    fun deleteProject(id:String){work(tr("Удаление проекта","Delete project")){_->flushSaves();library.delete(id);val entries=library.list();withContext(Dispatchers.Main){if(id==activeProjectId){activeProjectId="";document=null;bitmap=null;original=null;input.value=null;renderRevision++;history.clear();future.clear();undoCount=0;redoCount=0;home=true};projectEntries=entries}}}
+    fun deleteProject(id:String){work(tr("Удаление проекта","Delete project")){_->flushSaves();library.delete(id);val entries=library.list();withContext(Dispatchers.Main){if(id==activeProjectId){activeProjectId="";publishDocument(null);bitmap=null;original=null;originalKey="";renderedDocument=null;activeNode="";activeLayer="";input.value=null;renderRevision++;rendering=false;history.clear();future.clear();undoCount=0;redoCount=0;home=true};projectEntries=entries}}}
     fun selectLayer(id:String){activeLayer=id;activeNode=document?.layers?.find{it.id==id}?.head?:""}
     fun updateLayer(l:Layer){document?.let{commit(it.withLayer(l))}}
     fun addLayer(l:Layer){document?.let{commit(it.addLayer(l));activeLayer=l.id}}
@@ -149,13 +225,37 @@ class EditorModel(app:Application):AndroidViewModel(app) {
             }
         }catch(e:Throwable){if(!retained)file.delete();throw e}finally{if(!adding)stage.deleteRecursively()}
     }}
-    fun replaceImage(uri:Uri,layerId:String,ownerId:String=activeProjectId){work(tr("Смена изображения","Change image")){check->
-        require(activeProjectId==ownerId){tr("Проект изменился","The active project changed")};flushSaves()
-        val directory=projectDirectory;val path="assets/${uid()}.image";val file=File(directory,path).also{it.parentFile!!.mkdirs()};var retained=false
-        try{context.contentResolver.openInputStream(uri)!!.use{copyChecked(it,file.outputStream(),check)};ImageRepository(directory,imageCache,check).validateImport(path)
-            withContext(Dispatchers.Main){require(activeProjectId==ownerId);val d=document!!;val layer=d.layer(layerId);require(layer.kind=="image");val next=d.withLayer(layer.copy(asset=path));next.validate();commit(next);retained=true;original=null;home=false}
-        }catch(e:Throwable){if(!retained)file.delete();throw e}
-    }}
+    fun replaceImage(uri:Uri,layerId:String,ownerId:String=activeProjectId,revision:String=documentRevision) {
+        val directory=projectDirectory
+        fun checkOwner() {
+            require(activeProjectId==ownerId && documentRevision==revision) {
+                tr("Проект изменился. Выберите изображение заново.","Project changed. Select the image again.")
+            }
+        }
+        work(tr("Смена изображения","Change image")) { check ->
+            withContext(Dispatchers.Main) { checkOwner() }
+            flushSaves()
+            val path="assets/${uid()}.image"
+            val file=File(directory,path)
+            var retained=false
+            try {
+                context.contentResolver.openInputStream(uri)!!.use { copyChecked(it,file.outputStream(),check) }
+                ImageRepository(directory,imageCache,check).validateImport(path)
+                withContext(Dispatchers.Main) {
+                    checkOwner()
+                    val d=document!!
+                    val layer=d.layer(layerId)
+                    require(layer.kind=="image")
+                    val next=d.withLayer(layer.copy(asset=path))
+                    next.validate()
+                    commit(next)
+                    retained=true
+                    original=null
+                    home=false
+                }
+            } finally { if(!retained) file.delete() }
+        }
+    }
     fun importFont(uri:Uri,layerId:String){val ownerId=activeProjectId;val directory=projectDirectory;work(tr("Импорт шрифта","Import font")){check->
         val path="assets/${uid()}.ttf";val file=File(directory,path);var retained=false
         try{context.contentResolver.openInputStream(uri)!!.use{copyChecked(it,file.outputStream(),check)};require(file.length() in 1..32_000_000){"Font exceeds 32 MB"};Typeface.createFromFile(file)
@@ -181,11 +281,11 @@ class EditorModel(app:Application):AndroidViewModel(app) {
             deliver(temp,uri,check);withContext(Dispatchers.Main){message=tr("PNG сохранён: ","PNG saved: ")+"$width × $height"}
         }finally{work.deleteRecursively();temp.delete()}
     }}
-    private suspend fun renderPreview(d:Document,directory:File=projectDirectory):Bitmap {
-        val start=SystemClock.elapsedRealtime();val scale=min(1f,quality.toFloat()/max(d.width,d.height));val w=max(1,(d.width*scale).roundToInt());val h=max(1,(d.height*scale).roundToInt());val ctx=currentCoroutineContext();val check={ctx.ensureActive()}
+    private suspend fun renderPreview(d:Document,directory:File,quality:Int):Bitmap {
+        val scale=min(1f,quality.toFloat()/max(d.width,d.height));val w=max(1,(d.width*scale).roundToInt());val h=max(1,(d.height*scale).roundToInt());val ctx=currentCoroutineContext();val check={ctx.ensureActive()}
         val work=File(context.cacheDir,"preview-${uid()}");val cache=NodeRasterCache(File(context.cacheDir,"node-rasters"),directory.canonicalPath)
         try{return SurfacePool(work,memoryBytes=48*1024*1024,persistOnClose=false).use{pool->val source=AndroidSources(directory,pool,ImageRepository(directory,imageCache,check),check);val gpu=if(GpuRenderer.canAccelerate(d))GpuRenderer.tryRender(pool,source,d,w,h,check)else null;val surface=gpu?:Renderer(pool,source,check,cache=cache).render(d,w,h);val outScale=min(1f,quality.toFloat()/max(d.outputWidth,d.outputHeight));val ow=max(1,(d.outputWidth*outScale).roundToInt());val oh=max(1,(d.outputHeight*outScale).roundToInt());val bmp=Bitmap.createBitmap(ow,oh,Bitmap.Config.ARGB_8888)
-                try{for(y in 0 until oh){check();val row=outputRow(d,surface,y,ow,oh);for(x in row.indices)row[x]=Pixels.straight(row[x]);bmp.setPixels(row,0,ow,0,y,ow,1)};lastTiming=tr("Предпросмотр: ","Preview: ")+"${(SystemClock.elapsedRealtime()-start)/1000f} s";bmp}catch(e:Throwable){bmp.recycle();throw e}
+                try{for(y in 0 until oh){check();val row=outputRow(d,surface,y,ow,oh);for(x in row.indices)row[x]=Pixels.straight(row[x]);bmp.setPixels(row,0,ow,0,y,ow,1)};bmp}catch(e:Throwable){bmp.recycle();throw e}
             }}finally{work.deleteRecursively();cache.trim()}
     }
     suspend fun thumbnail(effect:Effect?,layerId:String=activeLayer,nodeId:String=""):Bitmap? {
