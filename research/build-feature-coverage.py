@@ -30,6 +30,7 @@ EVIDENCE = {
     "sf7b_previous": "TEST_REPORT.md",
     "catalog_startup": "docs/verification/A51_TASK3_5_CATALOG_20261212.md",
     "one_visible_catalog": "docs/verification/A51_TASK3_5_ONE_VISIBLE_20261212.md",
+    "one_procedure_sweep": "docs/verification/A51_TASK3_5_ONE_PROCEDURES_20261213.md",
 }
 CATALOG = "core/src/main/kotlin/lab/sf7b/core/Catalog.kt"
 EDITOR = "app/src/main/java/lab/sf7b/EditorModel.kt"
@@ -385,6 +386,15 @@ def build_one_visible_catalog(doc, startup, observed):
     panes, seen = reconcile_surfaces(observed["preset_surfaces"])
     procedure_panes, procedure_seen = reconcile_surfaces(observed["procedure_surfaces"])
     assert len(panes) == 6
+    procedure_groups = {p["startup_group"] for p in procedure_panes}
+    expert_groups = observed["audited_expert_procedure_groups"]
+    assert len(expert_groups) == len(set(expert_groups)) == 20
+    assert set(expert_groups) <= procedure_groups and len(procedure_groups) == 28
+    for group in procedure_groups - {"light", "blur", "drawing"}:
+        digest = observed["evidence_sha256"][f"procedure-{group}-manifest"]
+        assert len(digest) == 64 and len(bytes.fromhex(digest)) == 32
+    expert_cards = [card for p in procedure_panes if p["startup_group"] in expert_groups
+                    for card in p["visible_cards"]]
     duplicates = [
         {"procedure": pid, "feature": feature, "placements": places}
         for (pid, feature), places in sorted(seen.items()) if len(places) > 1
@@ -426,12 +436,49 @@ def build_one_visible_catalog(doc, startup, observed):
         })
     assert len(variant_declarations) == 10
     badges = collections.Counter(card["badge"] for panel in panes for card in panel["visible_cards"])
+    procedure_badges = collections.Counter(card["badge"] for panel in procedure_panes for card in panel["visible_cards"])
+    omitted = []
+    for panel in procedure_panes:
+        group = panel["startup_group"]
+        missing = set(panel["not_seen_in_completed_carousel"])
+        for slot_id, pid in startup_groups[group]:
+            if pid in missing:
+                alternative, = slots[slot_id]["alternatives"]
+                key = (pid, alternative["feature"])
+                omitted.append({
+                    "surface": group, "registration": slot_id, "procedure": pid,
+                    "feature": key[1],
+                    "visible_in_other_audited_surfaces": seen.get(key, []) + procedure_seen.get(key, []),
+                })
+    titles = collections.defaultdict(dict)
+    for panel in panes + procedure_panes:
+        for card in panel["visible_cards"]:
+            key = "".join(c for c in card["title"].casefold() if c.isalnum())
+            titles[key][card["feature"]] = {"title": card["title"], "procedure": card["procedure"],
+                                            "feature": card["feature"]}
+    marks = collections.defaultdict(set)
+    for panel in panes + procedure_panes:
+        for card in panel["visible_cards"]:
+            marks[(card["procedure"], card["feature"])].add(card["badge"])
+    assert all(len(values) == 1 for values in marks.values()), "Conflicting badges across FREE surfaces"
+    assert len(expert_cards) == 258 and sum(procedure_badges.values()) == 351
+    assert len(procedure_seen) == 302 and len(marks) == 361
+    assert collections.Counter(map(len, procedure_seen.values())) == {1: 255, 2: 45, 3: 2}
+    assert len(omitted) == 9 and all(row["visible_in_other_audited_surfaces"] for row in omitted)
     return {
         "snapshot_sha256": sha(ONE_VISIBLE), "evidence": "one_visible_catalog", "account": "FREE",
+        "distinct_identities_across_audited_surfaces": len(marks),
+        "repeated_procedure_placements": sum(procedure_badges.values()) - len(procedure_seen),
         "visible_preset_cards_in_audited_surfaces": sum(len(p["visible_cards"]) for p in panes),
         "distinct_matched_preset_identities": len(seen), "duplicate_references": duplicates,
         "preset_cards_by_badge": dict(badges), "preset_surfaces": panes,
         "procedure_surfaces": procedure_panes,
+        "visible_procedure_cards_in_audited_surfaces": sum(procedure_badges.values()),
+        "distinct_matched_procedure_identities": len(procedure_seen),
+        "procedure_cards_by_badge": dict(procedure_badges),
+        "audited_expert_procedure_groups": expert_groups,
+        "expert_procedure_cards": len(expert_cards),
+        "expert_procedure_identities": len({(c["procedure"], c["feature"]) for c in expert_cards}),
         "procedure_duplicate_references": [
             {"procedure": pid, "feature": feature, "placements": places}
             for (pid, feature), places in sorted(procedure_seen.items()) if len(places) > 1
@@ -440,9 +487,12 @@ def build_one_visible_catalog(doc, startup, observed):
             {"procedure": pid, "feature": feature, "placements": seen[(pid, feature)] + procedure_seen[(pid, feature)]}
             for pid, feature in sorted(seen.keys() & procedure_seen.keys())
         ],
+        "same_title_different_ids": [list(group.values()) for _, group in sorted(titles.items()) if len(group) > 1],
+        "initialized_but_omitted_from_procedure_surfaces": omitted,
         "access_checks": checkpoints,
         "named_variant_declarations": variant_declarations,
         "all_visible_procedure_denominator": None, "paid_execution_verified": False,
+        "procedure_sweep_evidence": "one_procedure_sweep",
     }
 
 
@@ -594,7 +644,7 @@ def build(source):
     assert all(r["app"] in apps for r in classes)
     source_summary = reg["summary"]
     output = {
-        "schema_version": 1, "date_msk": "2026-12-12", "apps": apps,
+        "schema_version": 1, "date_msk": "2026-12-14", "apps": apps,
         "input_manifests": inputs, "evidence_documents": EVIDENCE,
         "scope": {
             "static": "Полный учёт позиций в выбранных корнях 3.2 и деклараций исторического class-selector.",
