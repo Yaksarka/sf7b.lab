@@ -693,6 +693,7 @@ def build(source):
     output["one_visible_catalog"] = build_one_visible_catalog(
         output, json.loads(STARTUP.read_text(encoding="utf-8")), json.loads(ONE_VISIBLE.read_text(encoding="utf-8"))
     )
+    output["declaration_owners"], output["entry_audit"] = reconcile_entries(output)
     validate(output)
     return output
 
@@ -718,6 +719,11 @@ def build_preset_declarations(catalog):
             "task": None if row["is_preview"] else task(id_, "preset", "6.3"),
         })
         item["sites"].append(source)
+    # Compare raw labels before publication filters can collapse different names to None.
+    by_name = group_by(catalog["named_preset_constructions"], lambda r: (r["class_name"], r["label"]))
+    repeats = [rows for rows in by_name.values() if len(rows) > 1]
+    assert len(repeats) == 6 and all(len(rows) == 2 for rows in repeats)
+    assert sum(digest(a["expression"]) == digest(b["expression"]) for a, b in repeats) == 3
     return sorted(result.values(), key=lambda r: r["id"])
 
 
@@ -738,6 +744,134 @@ def build_class_rows(reg, slots):
             and kind in ("effect-type", "preset-type") else None,
         })
     return sorted(result, key=lambda a: a["id"])
+
+
+def reconcile_entries(doc):
+    """Partition registrations and declaration groups without inferring execution."""
+    slots = {r["id"]: r for r in doc["registrations"]}
+    features = {r["id"]: r for r in doc["features"]}
+    visible = doc["one_visible_catalog"]
+    cards = [c for panel in visible["procedure_surfaces"] + visible["preset_surfaces"]
+             for c in panel["visible_cards"]]
+    badges = {c["feature"]: c["badge"] for c in cards}
+    assert len(badges) == 361
+    one = {i for i, f in features.items() if f["app"] == "onelab"}
+    assert badges.keys() <= one
+    outside = group_by(sorted(one - badges.keys()), lambda i: "+".join(features[i]["ui"]))
+
+    def license_key(slot):
+        alt, = slots[slot]["alternatives"]
+        return ",".join(x for gate in alt["gate"] or [] for x in gate["license"]) or "none"
+
+    by_gate = group_by(cards, lambda c: license_key(c["registration"]) + "/" + c["badge"])
+    varying = [i for i in sorted(one) if len({license_key(s) for s in features[i]["registration_ids"]}) > 1]
+    classes = {r["class"]: r for r in doc["class_candidates"] if r["app"] == "onelab"}
+    owners = group_by(sorted(one), lambda i: features[i]["class"])
+    variants = {v["declaration"]: v["feature"] for v in visible["named_variant_declarations"]}
+    assert len(variants) == 10 and set(variants.values()) <= badges.keys()
+    buckets = collections.defaultdict(list)
+    links = []
+    for owner, rows in sorted(group_by(doc["preset_declarations"], lambda r: r["owner_class"]).items()):
+        assert owner.startswith("L") and owner.endswith(";")
+        name = owner[1:-1].replace("/", ".")
+        candidate = classes[name]
+        refs = owners.get(name, [])
+        assert len(refs) <= 1
+        feature = refs[0] if refs else None
+        assert set(candidate["registration_ids"]) == (set(features[feature]["registration_ids"]) if refs else set())
+        state = ("visible-owner" if feature in badges else "other-registered-owner" if refs
+                 else "unregistered-" + candidate["classification"])
+        links.append({"owner_class": owner, "candidate": candidate["id"], "owner_feature": feature,
+                      "status": state, "groups": len(rows), "sites": sum(len(r["sites"]) for r in rows)})
+        for row in rows:
+            assert all(s[0] == owner for s in row["sites"])
+            if row["id"] in variants:
+                assert feature and not row["preview"]
+            bucket = ("preview" if row["preview"] else "linked-variant" if row["id"] in variants else state)
+            buckets[bucket].append(row["id"])
+    assert len(links) == 488
+    assert len(buckets["linked-variant"]) == 10
+    assert len(buckets["preview"]) == 109
+    assert sum(map(len, buckets.values())) == 1651
+    glitch = doc["startup_catalog"]["glitch"]
+    menu = {m["index"]: m for m in doc["glitch_menu"]}
+    active = {g["menu_index"]: g for g in glitch["groups"]}
+    dev = set(glitch["excluded_menu_dev_indexes"])
+    separators = set(glitch["excluded_menu_separator_indexes"])
+    assert set(active) == set(range(21)) - dev - separators
+    for i, m in menu.items():
+        predicate = m.get("static_gate", {}).get("predicate")
+        assert predicate == ("hasDev" if i in dev else "hasPresetPack" if 1 <= i <= 4 else None)
+        kinds = [a["kind"] for a in m["values"]]
+        expected = ["separator"] if i in separators else ["group-reference"] * (2 if i == 4 else 1)
+        assert kinds == expected + (["conditional-null"] if predicate else [])
+    main = [s for g in active.values() for s in g["slot_ids"]]
+    excluded = [s for g in active.values() for s in g["excluded_dev_slots"]]
+    groups = [g for g in doc["groups"] if g["app"] == "glitch"]
+    dev_slots = [s for g in groups if dev.intersection(g["menu_indexes"]) for s in g["registration_ids"]]
+    reserves = [g for g in groups if not g["menu_indexes"]]
+    all_slots = main + excluded + dev_slots + [s for g in reserves for s in g["registration_ids"]]
+    assert len(all_slots) == len(set(all_slots)) == 374
+    assert set(all_slots) == {s for g in groups for s in g["registration_ids"]}
+
+    def targets(ids):
+        return [a["feature"] for s in ids for a in slots[s]["alternatives"]]
+
+    projected = targets(main)
+    assert len(set(projected)) == len(projected) == 259
+    branch, = [s for s in main if len(slots[s]["alternatives"]) > 1]
+    assert {features[i]["label"] for i in targets([branch])} == {"Fractal Solid"}
+    pairs = []
+    mirrors = []
+    for reserve in reserves:
+        primary, = [g for g in groups if g["menu_indexes"] and g["label"] == reserve["label"]]
+        index, = primary["menu_indexes"]
+        a, b = targets(reserve["registration_ids"]), targets(active[index]["slot_ids"])
+        assert len(a) == len(b) == len(set(a)) == len(set(b))
+        assert collections.Counter(features[i]["label"] for i in a) == collections.Counter(features[i]["label"] for i in b)
+        assert (set(a).isdisjoint(b) if index == 4 else set(a) == set(b))
+        if index == 4:
+            for i in a:
+                peer, = [j for j in b if features[j]["class"] == features[i]["class"]]
+                assert features[i]["label"] == features[peer]["label"]
+                assert features[i]["schema_refs"] and features[i]["schema_refs"] == features[peer]["schema_refs"]
+                mirrors.append({"reserve": i, "primary": peer})
+            assert len({m["primary"] for m in mirrors}) == len(mirrors) == 18
+        else:
+            assert a == b
+        pairs.append({"reserve": reserve["id"], "menu_index": index, "primary": primary["id"],
+                      "positions": len(a), "shared_ids": len(set(a) & set(b)), "same_order": a == b})
+    assert sorted(p["menu_index"] for p in pairs) == [1, 2, 3, 4]
+    assert set(targets(all_slots)) == features.keys() - one
+    assert len(set(targets(all_slots)) - set(projected)) == 59
+    assert len(excluded) == 7 and len(dev_slots) == 34
+    assert len(set(main)) == 258 and all(features[i]["kind"] == "registered-effect" for i in targets([branch]))
+    assert len({c["registration"] for c in cards}) == 441
+    assert sum(len(r["sites"]) - 1 for r in doc["preset_declarations"]) == 3
+    same_names = group_by([r for r in doc["preset_declarations"] if r["label"]],
+                          lambda r: (r["owner_class"], r["label"]))
+    namesakes = [[r["id"] for r in rows] for rows in same_names.values() if len(rows) > 1]
+    assert len(namesakes) == 3
+    return links, {
+        "distinct_declarations_with_same_owner_and_label": namesakes,
+        "repeated_declaration_sites": [r["id"] for r in doc["preset_declarations"] if len(r["sites"]) > 1],
+        "one_visible_by_badge": dict(collections.Counter(badges.values())),
+        "one_outside_audited_carousels": dict(outside),
+        "one_license_vs_badge_slots": {k: [c["registration"] for c in v] for k, v in by_gate.items()},
+        "one_multiple_license_contexts": varying,
+        "declaration_partition": {k: len(v) for k, v in buckets.items()},
+        "glitch_pp4_class_label_schema_matches": mirrors,
+        "glitch_reserve_comparison": pairs, "glitch_dev_group_slots": dev_slots,
+        "glitch_conditional_null_slots": excluded, "glitch_exclusive_slot": branch,
+        "glitch_unambiguous_by_kind": dict(collections.Counter(features[i]["kind"] for i in projected
+                                                            if i not in targets([branch]))),
+        "glitch_outside_projection": sorted(set(targets(all_slots)) - set(projected)),
+        "mixed_scope_one_visible_ids_plus_glitch_projected_slots": len(badges) + len(main),
+        "routes_linked_to_registrations": [r["id"] for r in doc["routes"] if r.get("feature_refs")],
+        "conditional_routes": {k: [r["id"] for r in doc["routes"] if r["runtime"] == k]
+                               for k in ("unknown", "access-gated", "unavailable")},
+    }
+
 
 
 def validate(doc):
@@ -809,6 +943,7 @@ def validate(doc):
     assert doc["startup_catalog"] == build_startup_catalog(doc, snapshot)
     one_visible = json.loads(ONE_VISIBLE.read_text(encoding="utf-8"))
     assert doc["one_visible_catalog"] == build_one_visible_catalog(doc, snapshot, one_visible)
+    assert (doc["declaration_owners"], doc["entry_audit"]) == reconcile_entries(doc)
     return len(tasks)
 
 
