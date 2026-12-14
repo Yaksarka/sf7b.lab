@@ -28,6 +28,38 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(sum(u["a51"]["card"] for u in self.units), 390)
         self.assertEqual(sum(r["inputs"] for r in self.doc["variant_families"]), 1857)
 
+    def test_declaration_scope(self):
+        rows = self.doc["preset_declarations"]
+        linked = {v["declaration"] for v in self.doc["one_visible_catalog"]["named_variant_declarations"]}
+        pending = [r for r in rows if not r["preview"] and r["id"] not in linked]
+        self.assertEqual((len(linked), len(pending)), (10, 1533))
+        self.assertEqual(sum(len(r["sites"]) for r in pending), 1536)
+        self.assertEqual({r["label"] for r in rows if len(r["sites"]) > 1},
+                         {"color halftone", "boost low saturations", "dampen high saturations"})
+        audit = self.doc["entry_audit"]
+        self.assertEqual(len(audit["glitch_conditional_null_slots"]), 7)
+        self.assertNotIn(audit["glitch_exclusive_slot"], audit["glitch_conditional_null_slots"])
+        self.assertEqual(len(set(self.doc["coverage_basis"]["sparkle_feature_refs"])), 13)
+        self.assertEqual(Counter(u["kind"] for u in self.units), {"choice": 750, "workflow": 50})
+
+    def test_namesake_cannot_absorb_another_declaration(self):
+        rows = {r["id"]: r for r in self.doc["preset_declarations"]}
+        a, b = self.doc["entry_audit"]["distinct_declarations_with_same_owner_and_label"][0]
+        rows[a]["sites"].extend(rows[b]["sites"])
+        rows[b]["sites"].clear()
+        self.rejected()
+
+    def test_patchwork_evidence_is_specific_to_break(self):
+        rows = {r["id"]: r for r in self.doc["features"]}
+        checked = rows["glitch.reg.74902c295e876b9d3101"]["sf7b"]
+        self.assertEqual(checked["status"], "implemented-with-differences")
+        for key in ("core_test_source", "android", "a51", "comparison"):
+            self.assertTrue((BUILD["ROOT"] / checked["verification"][key]).is_file())
+        other = rows["glitch.reg.ffa6d90e496dc844a4ed"]["sf7b"]
+        self.assertIsNone(other["verification"]["comparison"])
+        BUILD["record_patchwork_check"](self.doc)
+        self.assertEqual(json.loads(RAW), self.doc)
+
     def test_missing_task(self):
         next(r for r in self.doc["preset_declarations"] if r["task"])["task"] = None
         self.rejected()

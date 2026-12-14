@@ -11,9 +11,10 @@ object ReferenceEffects {
 
     fun render(pool: SurfacePool, input: Surface, effect: Effect, width: Int, height: Int,
                docWidth: Int, docHeight: Int, check: () -> Unit = {},reference:Surface?=null): Surface? {
-        if (effect.algorithmVersion != 2 || effect.id !in ids) return null
+        val modern = effect.id == "patchwork_break" && effect.algorithmVersion == 3
+        if (!modern && (effect.algorithmVersion != 2 || effect.id !in ids)) return null
         require(width == input.width && height == input.height && docWidth > 0 && docHeight > 0)
-        val pixel: PixelOperation = when (effect.id) {
+        val pixel: PixelOperation = if (modern) patchworkV3(input, effect, docWidth, docHeight, check) else when (effect.id) {
             "random_pixelate" -> pixelate(input, effect, docWidth, docHeight,check)
             "patchwork_break" -> patchwork(input, effect, docWidth, docHeight,check)
             else -> angularPick(input,reference?:input, effect, docWidth, docHeight)
@@ -48,20 +49,21 @@ object ReferenceEffects {
     private fun partition(width: Int, height: Int, e: Effect, seed: Long,check:()->Unit): Cell {
         val depthLimit = e.p("depth").roundToInt().coerceIn(0, 12)
         val regularity = e.p("regularity").coerceIn(0f, 100f)
+        val modern = e.id == "patchwork_break" && e.algorithmVersion == 3
         var visited=0
-        fun build(left: Float, top: Float, right: Float, bottom: Float, key: Long, depth: Int): Cell {
+        fun build(left: Float, top: Float, right: Float, bottom: Float, key: Long, depth: Int, nextY: Boolean = true): Cell {
             if(++visited%128==0)check()
             val w = right - left; val h = bottom - top
             if (depth >= depthLimit || w <= 1f || h <= 1f) return Cell(left, top, right, bottom, key)
-            val alternated = depth % 2 == 0 // Y first, then alternating.
-            val axisY = if (random(seed, key, 0) < regularity * .02f) h >= w else alternated
+            val alternated = if (modern) nextY else depth % 2 == 0 // Y first, then alternating.
+            val axisY = if (random(seed, key, 0) < regularity * .02f) (if (modern) h > w else h >= w) else alternated
             val bias = e.p("bias") / (1 shl depth)
             val randomFraction = random(seed, key, 1).toDouble().pow(2.0.pow(-bias.toDouble())).toFloat()
             val regularMix = ((regularity - 50f) / 50f).coerceIn(0f, 1f)
             val fraction = (randomFraction * (1 - regularMix) + .5f * regularMix).coerceIn(.01f, .99f)
             val split = if (axisY) top + h * fraction else left + w * fraction
-            val a = if (axisY) build(left, top, right, split, key * 2, depth + 1) else build(left, top, split, bottom, key * 2, depth + 1)
-            val b = if (axisY) build(left, split, right, bottom, key * 2 + 1, depth + 1) else build(split, top, right, bottom, key * 2 + 1, depth + 1)
+            val a = if (axisY) build(left, top, right, split, key * 2, depth + 1, !axisY) else build(left, top, split, bottom, key * 2, depth + 1, !axisY)
+            val b = if (axisY) build(left, split, right, bottom, key * 2 + 1, depth + 1, !axisY) else build(split, top, right, bottom, key * 2 + 1, depth + 1, !axisY)
             return Cell(left, top, right, bottom, key, axisY, split, a, b)
         }
         return build(0f, 0f, width.toFloat(), height.toFloat(), 1, 0)
@@ -74,6 +76,10 @@ object ReferenceEffects {
     private fun border(source: Int, cell: Cell, x: Float, y: Float, e: Effect, docHeight: Int): Int {
         val thickness = e.p("thickness") * .001f * docHeight * .5f
         if (thickness <= 0f || minOf(x - cell.left, cell.right - x, y - cell.top, cell.bottom - y) > thickness) return source
+        return tint(source, e)
+    }
+
+    private fun tint(source: Int, e: Effect): Int {
         val color = e.palette.firstOrNull() ?: 0
         val straight = Pixels.straight(source); val amount = Pixels.a(color) / 255f
         fun component(a: Int, b: Int) = ((a * (1 - amount) + b * amount).roundToInt()).coerceIn(0, 255)
@@ -98,6 +104,64 @@ object ReferenceEffects {
                 color = Pixels.premul((Pixels.a(c) shl 24) or (nearest and 0x00ffffff))
             }
             border(color, cell, x, y, e, docHeight)
+        }
+    }
+
+    // Both axes use the same unit, half the document height.
+    private fun patchworkV3(source: Surface, e: Effect, w: Int, h: Int, check: () -> Unit): PixelOperation {
+        val mode = e.p("mode").roundToInt()
+        val passes = e.p("count").roundToInt().coerceIn(1, 10)
+        val fixed = mode == 1 || mode == 8 || mode == 9
+        val trees = Array(if (fixed) 1 else passes) { partition(w, h, e, e.seed + it, check) }
+        val amount = e.p("intensity")
+        val gain = amount * abs(amount) / 100f
+        val zoom = 1.05.pow(gain.toDouble()).toFloat() * if (mode == 6) -1 else 1
+        val cs = cos(gain / 10)
+        val sn = sin(gain / 10)
+        val line = e.p("thickness") * h / 2000f
+        val shift = gain * h / 100f
+        return PixelOperation { x, y ->
+            var u = x
+            var v = y
+            repeat(passes) { pass ->
+                var c = trees[if (fixed) 0 else pass]
+                while (c.first != null) {
+                    val distance = (if (c.axisY) v else u) - c.split
+                    // Color only actual cuts, using the original alpha even on later passes.
+                    if (abs(distance) < line) return@PixelOperation tint(sample(source, x, y, w, h), e)
+                    c = if (distance < 0) c.first!! else c.second!!
+                }
+                val dx = u - c.cx
+                val dy = v - c.cy
+                when (mode) {
+                    0, 1, 6 -> {
+                        u = c.cx + dx * zoom
+                        v = c.cy + dy * zoom
+                    }
+                    10 -> {
+                        u = c.cx + dx * cs - dy * sn
+                        v = c.cy + dy * cs + dx * sn
+                    }
+                    else -> {
+                        val rx = random(e.seed, c.key, 4) - .5f
+                        val ry = random(e.seed, c.key, 5) - .5f
+                        val horizontal = when (mode) {
+                            2 -> true
+                            3 -> false
+                            4 -> abs(rx) > abs(ry)
+                            else -> c.width > c.height
+                        }
+                        val direction = if (horizontal) rx else ry
+                        val delta = when (mode) {
+                            7, 8 -> sign(direction) * max(c.width, c.height) * gain / 50f
+                            9 -> sign(direction) * max(c.width, c.height) / min(c.width, c.height) * gain * h / 4000f
+                            else -> direction * shift
+                        }
+                        if (horizontal) u += delta else v += delta
+                    }
+                }
+            }
+            sample(source, u, v, w, h)
         }
     }
 

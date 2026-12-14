@@ -75,7 +75,7 @@ import kotlin.math.*
         if(effect.id=="color_swap"){
             ColorControl(model.tr("Исходный цвет","Source color"),effect.palette[0],{change(effect.copy(palette=listOf(it,effect.palette[1])))},model)
             ColorControl(model.tr("Цвет замены","Replacement color"),effect.palette[1],{change(effect.copy(palette=listOf(effect.palette[0],it)))},model)
-        }else if(effect.id in listOf("gradient_map","palette","linear_gradient","radial_gradient","perlin","voronoi","stripes","checker")||(effect.algorithmVersion==2&&effect.id in listOf("patchwork_break","random_pixelate")))PalettePanel(effect.palette,{change(effect.copy(palette=it))},model)
+        }else if(effect.id in listOf("gradient_map","palette","linear_gradient","radial_gradient","perlin","voronoi","stripes","checker")||(effect.algorithmVersion>=2&&effect.id in listOf("patchwork_break","random_pixelate")))PalettePanel(effect.palette,{change(effect.copy(palette=it))},model)
         if(effect.id=="curves")CurvesPanel(effect.curves,{change(effect.copy(curves=it))},model)
         TextButton(onClick={val next=draft();model.commit(next);onMask(node?.id?:draftId)},modifier=Modifier.fillMaxWidth()){Text(model.tr("Применить и открыть маску","Apply and open mask"))}
         ApplyRow(model,onClose,{model.commit(draft());onClose()})

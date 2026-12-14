@@ -1,0 +1,113 @@
+{
+  "grid": {
+    "reference": {
+      "sha256": "282ee7279bfebc6f79fa90ac47e24b16c5fb310062473e14dbcdd7420f294151",
+      "size": [
+        2309,
+        1732
+      ],
+      "alpha_zero": 150897,
+      "alpha_partial": 220293,
+      "alpha_full": 857610
+    },
+    "core": {
+      "sha256": "f2bac28c3ee2936e9451ff0ba097e6531962f0300dc2f73176639d63b7819b5a",
+      "size": [
+        1280,
+        960
+      ],
+      "alpha_zero": 164470,
+      "alpha_partial": 192290,
+      "alpha_full": 872040
+    },
+    "different_pixels": 1081023,
+    "mae_rgba": [
+      11.9229,
+      18.3849,
+      52.7342,
+      11.5688
+    ],
+    "max_rgba": [
+      129,
+      238,
+      225,
+      255
+    ],
+    "exact_pixels": 147777,
+    "a51_vs_core_straight_rgba_different_pixels": 0
+  },
+  "colors": {
+    "reference": {
+      "sha256": "aa3d5767129595c368ed47dd2b43e94ee7aa73a41268bc6a3951d0749997c139",
+      "size": [
+        2309,
+        1732
+      ],
+      "alpha_zero": 150897,
+      "alpha_partial": 220294,
+      "alpha_full": 857609
+    },
+    "core": {
+      "sha256": "25c9996d681056aa36dc229ca1658f323b4d883fdcd4438d3a442ba5f8ed77ce",
+      "size": [
+        1280,
+        960
+      ],
+      "alpha_zero": 164470,
+      "alpha_partial": 192290,
+      "alpha_full": 872040
+    },
+    "different_pixels": 1081040,
+    "mae_rgba": [
+      16.3654,
+      52.7287,
+      18.3849,
+      11.5687
+    ],
+    "max_rgba": [
+      156,
+      225,
+      238,
+      255
+    ],
+    "exact_pixels": 147760,
+    "a51_vs_core_straight_rgba_different_pixels": 0
+  },
+  "pink": {
+    "reference": {
+      "sha256": "f5f77f6373a5f11f53b9cbab17c08571e1c2593284647174660b4840cb1d01a2",
+      "size": [
+        2309,
+        1732
+      ],
+      "alpha_zero": 145358,
+      "alpha_partial": 224326,
+      "alpha_full": 859116
+    },
+    "core": {
+      "sha256": "1b6a146442feeab1e2a1613131e09b22897e55cc596ea65ba5c3cf8224680ab6",
+      "size": [
+        1280,
+        960
+      ],
+      "alpha_zero": 149595,
+      "alpha_partial": 218182,
+      "alpha_full": 861023
+    },
+    "different_pixels": 292933,
+    "mae_rgba": [
+      7.6651,
+      6.8627,
+      11.8115,
+      1.5957
+    ],
+    "max_rgba": [
+      221,
+      250,
+      165,
+      128
+    ],
+    "exact_pixels": 935867,
+    "a51_vs_core_straight_rgba_different_pixels": 0
+  }
+}

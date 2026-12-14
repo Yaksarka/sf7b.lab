@@ -99,15 +99,33 @@ object Catalog {
             p("layerCount","Число слоёв деформации","Distortion layers",1f,8f,3f,"",true),
             p("size","Размер области","Region size",.01f,1f,.15f),angle())+center(),true,true,2)
     )
-    val effects:List<Definition> = legacyEffects.map{currentOverrides[it.id]?:it}
+    private val patchworkV3 = currentOverrides.getValue("patchwork_break").let { old ->
+        old.copy(algorithmVersion = 3, params = old.params.map { param ->
+            when (param.id) {
+                "intensity" -> param.copy(default = 40f)
+                "thickness" -> param.copy(max = 100f)
+                "count" -> param.copy(max = 10f)
+                "depth" -> param.copy(default = 10f)
+                "mode" -> param.copy(choices = param.choices.map { if (it == "Inverse scale") "Reflected scale" else it })
+                else -> param
+            }
+        })
+    }
+    val effects:List<Definition> = legacyEffects.map {
+        if (it.id == patchworkV3.id) patchworkV3 else currentOverrides[it.id] ?: it
+    }
     fun byId(id:String):Definition=effects.firstOrNull{it.id==id}?:error("Unknown effect: $id")
     fun definition(id:String,algorithmVersion:Int):Definition=when(algorithmVersion){
         1->legacyEffects.firstOrNull{it.id==id}?:error("Unknown effect: $id")
         2->currentOverrides[id]?:throw IllegalArgumentException("Unsupported effect version: $id/$algorithmVersion")
+        3 -> patchworkV3.takeIf { it.id == id }
+            ?: throw IllegalArgumentException("Unsupported effect version: $id/$algorithmVersion")
         else->throw IllegalArgumentException("Unsupported effect version: $id/$algorithmVersion")
     }
     fun definition(effect:Effect):Definition=definition(effect.id,effect.algorithmVersion)
-    fun newEffect(id:String):Effect=Effect(id,algorithmVersion=byId(id).algorithmVersion)
+    fun newEffect(id:String):Effect=if (id == patchworkV3.id)
+        Effect(id, seed = 0, algorithmVersion = 3)
+    else Effect(id,algorithmVersion=byId(id).algorithmVersion)
     fun builtinPresets()=listOf(
         Preset(name="Soft digital",effects=listOf(Effect("band_shift",mapOf("amount" to .025f)),Effect("rgb_split",mapOf("amount" to .008f)))),
         Preset(name="Hard glitch",effects=listOf(newEffect("patchwork_break"),newEffect("low_freq_banding"),Effect("rgb_split",mapOf("amount" to .045f)))),

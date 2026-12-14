@@ -16,6 +16,7 @@ android {
         buildTypes.getByName("debug").applicationIdSuffix = ".revisioncheck"
     } else if (providers.gradleProperty("sf7bFullTest").orNull == "true") {
         buildTypes.getByName("debug").applicationIdSuffix = ".fullcheck"
+        sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("research/fixtures"))
     } else if (providers.gradleProperty("sf7bProjectTest").orNull == "true") {
         buildTypes.getByName("debug").applicationIdSuffix = ".projectcheck"
     } else if (providers.gradleProperty("sf7bImportTest").orNull == "true") {

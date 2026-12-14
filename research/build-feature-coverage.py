@@ -500,6 +500,18 @@ def build_one_visible_catalog(doc, startup, observed):
     }
 
 
+def record_patchwork_check(doc):
+    # Keep the Test/PanDichotomic namesake and the historical route snapshot separate.
+    row = next(r for r in doc["features"] if r["id"] == "glitch.reg.74902c295e876b9d3101")
+    assert row["class"].endswith(".BreakDichotomic") and row["sf7b"]["symbol"] == "patchwork_break"
+    row["sf7b"].update(status="implemented-with-differences", verification={
+        "core_test_source": "core/src/test/kotlin/lab/sf7b/core/PatchworkTest.kt",
+        "core_result": "passed-v3", "android": "app/src/androidTest/java/lab/sf7b/PatchworkDeviceTest.kt",
+        "a51": "docs/verification/A51_TASK5_1_PATCHWORK_20261214.md",
+        "comparison": "research/PATCHWORK_DIFF.json",
+    })
+
+
 def build(source):
     data, inputs = load_inputs(source)
     reg, schemas, unresolved, inventory, runtime = (data[n] for n in INPUTS)
@@ -703,6 +715,7 @@ def build(source):
     output["declaration_owners"], output["entry_audit"] = reconcile_entries(output)
     output.update(build_inventory(output))
     output["summary"]["known_scope_denominator"] = len(output["coverage_units"])
+    record_patchwork_check(output)
     validate(output)
     return output
 
@@ -1001,7 +1014,7 @@ def build_inventory(doc):
         seen.add(key)
         if key in archived:
             r = archived[key]
-            assert r["label"] == label and r["preview"] == (not mask & 32)
+            assert source == "named" and r["label"] == label and r["preview"] == (not mask & 32)
         elif source == "named":
             extra.append((cls, method, pc, label, not mask & 32))
         if source == "named":
@@ -1161,6 +1174,9 @@ def validate(doc):
     assert sum(r["conditional_null"] for r in registrations.values()) == stats["conditional_null_slots"] == 7
     assert collections.Counter(r["kind"] for r in features.values()) == stats["canonical_registration_identities"]
     sites = [tuple(site) for row in doc["preset_declarations"] for site in row["sites"]]
+    # Every group needs its own evidence. Moving both sites to a namesake
+    # must fail even when global counts and the set of DEX offsets agree.
+    assert all(row["sites"] for row in doc["preset_declarations"])
     assert len(sites) == len(set(sites)) == stats["named_preset_declarations"] == 1654
     assert sum(len(row["sites"]) for row in doc["preset_declarations"] if row["preview"]) == stats["named_preset_previews"] == 108
     assert len(doc["preset_declarations"]) == stats["preset_declaration_identity_groups"]

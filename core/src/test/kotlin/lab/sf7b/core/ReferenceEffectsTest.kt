@@ -48,13 +48,13 @@ class ReferenceEffectsTest {
         // The four-ray clockwise order reaches the left boundary before the top one.
         assertEquals(0,Pixels.r(actual));assertEquals(85,Pixels.g(actual));assertEquals(51,Pixels.b(actual))
     }
-    @Test fun legacyDocumentsKeepVersionOneAndNewNodesUseExplicitVersionTwo() {
+    @Test fun legacyDocumentsKeepVersionOneAndNewPatchworkUsesVersionThree() {
         val old=Effect("patchwork_break",mapOf("amount" to .7f,"size" to .12f),seed=445)
         val base=Document.canvas(16,16);val d=base.addEffect(base.layers.first().id,old)
         val legacy=Codec.decode(Codec.encode(d).replace(",\"algorithmVersion\":1",""))
         assertEquals(1,legacy.nodes.first{it.kind=="effect"}.effect.algorithmVersion)
         assertEquals(.7f,legacy.nodes.first{it.kind=="effect"}.effect.p("amount"),0f)
-        assertEquals(2,Catalog.newEffect("patchwork_break").algorithmVersion)
+        assertEquals(3,Catalog.newEffect("patchwork_break").algorithmVersion)
         assertThrows(IllegalArgumentException::class.java){validateEffect(old.copy(params=mapOf("depth" to 3f)))}
     }
     @Test fun referenceRenderHonorsCancellationBeforePublishingAllRows() {
